@@ -1,0 +1,742 @@
+module gext
+
+implicit none
+
+integer, parameter :: dp = kind(1.0d0)
+
+type extrapolator_type
+    real(dp), allocatable :: cs(:,:,:)
+    real(dp), allocatable :: matrices(:,:,:)
+    real(dp), allocatable :: descriptors(:,:)
+    integer :: q
+    integer :: nocc
+    integer :: nbas
+    integer :: fitting
+    integer :: prelim_map
+    integer :: forward_map
+    integer :: backward_map
+    real(dp), allocatable :: c0(:,:)
+end type extrapolator_type
+
+contains
+
+subroutine init_extrapolator(extrapolator,q,nocc,nbas,fitting,error)
+!
+!   Initialize the extrapolator with the input arguments.
+!
+    implicit none
+    integer, intent(in) :: q, nocc, nbas
+    type(extrapolator_type), intent(out) :: extrapolator
+    integer, intent(in), optional :: fitting
+    integer :: local_fitting
+    integer, intent(out) :: error
+!
+    integer :: info
+!
+    error = 0
+!
+    local_fitting = 1
+    if (present(fitting)) local_fitting = fitting
+!
+    extrapolator % nocc = nocc
+    extrapolator % nbas = nbas
+    extrapolator % fitting = local_fitting
+    extrapolator % q = q
+!
+    allocate(extrapolator%cs(nbas,nocc,q),stat=info)
+    if (info.ne.0) then
+        error = 1
+        return
+    end if
+!
+end subroutine init_extrapolator
+
+subroutine extrapolate(extrapolator,descriptor,guess_c,nd,error)
+!
+!   Given a new descriptor, get a guess.
+!
+    implicit none
+    type(extrapolator_type), intent(inout) :: extrapolator
+    integer, intent(in) :: nd
+    real(dp), intent(in) :: descriptor(nd)
+    real(dp), intent(out) :: guess_c(extrapolator%nbas, &
+        & extrapolator%nocc)
+    integer, intent(out) :: error
+
+    error = 0
+
+end subroutine extrapolate
+
+subroutine load_data(extrapolator,descriptor,c,nd,error)
+!
+!   Given the result of a calculation, update the extrapolator.
+!
+    type(extrapolator_type), intent(inout) :: extrapolator
+    integer, intent(in) :: nd
+    real(dp), intent(in) :: c(extrapolator%nbas,extrapolator%nocc), &
+        & descriptor(nd)
+    integer, intent(out) :: error
+
+    error = 0
+
+end subroutine load_data
+
+subroutine free_extrapolator(extrapolator,error)
+!
+!   Free the extrapolator data.
+!
+    type(extrapolator_type), intent(inout) :: extrapolator
+    integer, intent(out) :: error
+!
+end subroutine free_extrapolator
+
+! Utilities
+
+subroutine square_to_lt(square,lt,n)
+!
+!   Given a symmetric square matrix, assemble the lower triangular.
+!
+    implicit none
+    integer, intent(in) :: n
+    real(dp), intent(in) :: square(n,n)
+    real(dp), intent(out) :: lt(n*(n+1)/2)
+!
+    integer :: ij, i, j
+!
+    lt = 0.0d0
+    ij = 0
+    do i = 1, n
+        do j = 1, i
+            ij = ij + 1
+            lt(ij) = square(j,i)
+        end do
+    end do
+!
+end subroutine square_to_lt
+
+subroutine lt_to_square(lt,square,n)
+!
+!   Given a lower triangular matrix, assemble the square symmetric.
+!
+    implicit none
+    integer, intent(in) :: n
+    real(dp), intent(in) :: lt(n*(n+1)/2)
+    real(dp), intent(out) :: square(n,n)
+!
+    integer ij, i, j
+!
+    square = 0.0d0
+    ij = 0
+    do i = 1, n
+        do j = 1, i
+            ij = ij + 1
+            square(i,j) = lt(ij)
+            if (i.ne.j) square(j,i) = lt(ij)
+        end do
+    end do
+!
+end subroutine lt_to_square
+
+subroutine get_sqrt_overlap(ovlp,sqrt_ovlp,nbas,error)
+!
+!   Compute the square root of the overlap.
+!
+    implicit none
+    integer, intent(in) :: nbas
+    real(dp), intent(out) :: sqrt_ovlp(nbas,nbas)
+    real(dp), intent(in) :: ovlp(nbas,nbas)
+    integer, intent(out) :: error
+!
+    real(dp), allocatable :: eigval(:), wor(:), tmp(:,:)
+    integer, allocatable :: iwor(:)
+    integer :: lwor, liwor, info, i, j
+!
+    error = 0
+!
+    allocate(eigval(nbas),tmp(nbas,nbas),wor(1),iwor(1),stat=info)
+    if (info.ne.0) then
+        error = 1
+        return
+    end if
+!
+    eigval = 0.0d0
+!
+    lwor = -1
+    liwor = -1
+    call dsyevd('V','U',nbas,ovlp,nbas,eigval,wor,lwor,iwor,liwor,info)
+    if (info.ne.0) then
+        error = 2
+        return
+    end if
+!
+    lwor = int(wor(1))
+    liwor = iwor(1)
+    deallocate(wor,iwor,stat=info)
+    if (info.ne.0) then
+        error = 3
+        return
+    end if
+!
+    allocate(wor(lwor),iwor(liwor),stat=info)
+    if (info.ne.0) then
+        error = 4
+        return
+    end if
+!
+    eigval = 0.0d0
+!
+    call dsyevd('V','U',nbas,ovlp,nbas,eigval,wor,lwor,iwor,liwor,info)
+    if (info.ne.0) then
+        error = 5
+        return
+    end if
+!
+    do i = 1, nbas
+      eigval(i) = sqrt(eigval(i))
+    end do
+!
+    do i = 1, nbas
+      do j = 1, nbas
+        tmp(j,i) = ovlp(j,i)*eigval(i)
+      end do
+    end do
+!
+    call dgemm('n','t',nbas,nbas,nbas,1.0d0,tmp,nbas,ovlp,nbas,0.0d0, &
+      & sqrt_ovlp,nbas)
+!
+    deallocate(wor,iwor,eigval,tmp,stat=info)
+    if (info.ne.0) then
+        error = 6
+        return
+    end if
+!
+end subroutine get_sqrt_overlap
+
+! Internal functions
+
+subroutine qtr_fitting(descriptors,target_descriptor,eps,coefficients, &
+        & nd,q,error)
+    implicit none
+    integer, intent(in) :: nd, q
+    real(dp), intent(in) :: descriptors(nd, q), target_descriptor(nd), &
+        & eps
+    real(dp), intent(out) :: coefficients(q)
+    integer, intent(out) :: error
+end subroutine qtr_fitting
+
+subroutine diff_fitting(descriptors,target_descriptor,eps, &
+        & coefficients,nd,q,error)
+    implicit none
+    integer, intent(in) :: nd, q
+    real(dp), intent(in) :: descriptors(nd, q), target_descriptor(nd), &
+        & eps
+    real(dp), intent(out) :: coefficients(q)
+    integer, intent(out) :: error
+end subroutine diff_fitting
+
+subroutine ls_fitting(descriptors,target_descriptor,eps, &
+        & coefficients,nd,q,error)
+    implicit none
+    integer, intent(in) :: nd, q
+    real(dp), intent(in) :: descriptors(nd, q), target_descriptor(nd), &
+        & eps
+    real(dp), intent(out) :: coefficients(q)
+    integer, intent(out) :: error
+end subroutine ls_fitting
+
+subroutine grassmann_log(c0,c,g_hor,nbas,nocc,error)
+!
+!   Given the reference coefficient matrix (c0), compute the Grassmann
+!   logarithm (g_hor) of a given coefficient matrix (c). The coefficient
+!   matrices are Löwdin normalized and of size (nbas,nocc). The result
+!   (g_hor) is the horizontal lift of the tangent vector (to c0) of size
+!   (nbas,nocc).
+!
+    implicit none
+    integer, intent(in) :: nbas, nocc
+    real(dp), intent(in) :: c0(nbas,nocc), c(nbas,nocc)
+    real(dp), intent(out) :: g_hor(nbas,nocc)
+    integer, intent(out) :: error
+!
+    real(dp), allocatable :: z(:,:), w(:,:), iwork(:), svdwork(:), &
+        & s(:), u(:,:), vt(:,:)
+    integer :: info, i, j, lwork
+    real(dp) :: testwork(1)
+!
+    allocate(z(nocc,nbas),w(nbas,nocc),iwork(nocc),s(nocc), &
+        & u(nocc,nbas),vt(nocc,nbas),stat=info)
+    if (info.ne.0) then
+        error = 1
+        return
+    end if
+!
+!   Compute z = c^T c0.
+!
+    call dgemm('t','n',nocc,nocc,nbas,1.0d0,c,nbas,c0,nbas,0.0d0,z,nocc)
+!
+!   Compute w = c^T - z c0^T.
+!
+    w = transpose(c)
+    call dgemm('n','t',nocc,nbas,nocc,-1.0d0,z,nocc,c0,nbas,1.0d0,w, &
+        & nocc)
+!
+!   Solve z x = w for x.
+!
+    call dgesv(nocc,nbas,z,nocc,iwork,w,nocc,info)
+    if (info.ne.0) then
+        error = 2
+        return
+    end if
+!
+!   Compute the singular value decomposition of w (w = u s vt).
+!
+    call dgesvd('s','s',nocc,nbas,w,nocc,s,u,nocc,vt,nocc,testwork,-1, &
+        & info)
+    lwork = int(testwork(1))
+    allocate(svdwork(lwork),stat=info)
+    if (info.ne.0) then
+        error = 3
+        return
+    end if
+    call dgesvd('s','s',nocc,nbas,w,nocc,s,u,nocc,vt,nocc,svdwork, &
+        & lwork,info)
+    if (info.ne.0) then
+        error = 4
+        return
+    end if
+!
+!   Compute arctan(s) v^T.
+!
+    do j = 1, nbas
+        do i = 1, nocc
+            vt(i,j) = atan(s(i))*vt(i,j)
+        end do
+    end do
+!
+!   Compute z = u arctan(s) vt.
+!
+    call dgemm('n','n',nocc,nbas,nocc,1.0d0,u,nocc,vt,nocc,0.0d0,z,nocc)
+!
+!   Compute log(c) = z^T.
+!
+    g_hor = transpose(z)
+!
+    deallocate(z,w,s,u,vt,iwork,svdwork,stat=info)
+    if (info.ne.0) then
+        error = 5
+        return
+    end if
+!
+end subroutine grassmann_log
+
+subroutine grassmann_exp(c0,g_hor,c,nbas,nocc,error)
+!
+!   Given the reference coefficient matrix (c0), compute the Grassmann
+!   exponential (c) of a given horizontal lift (g_hor). The coefficient
+!   matrices are Löwdin normalized and of size (nbas,nocc). The
+!   horizontal lift (g_hor) is of size (nbas,nocc).
+!
+    implicit none
+    integer, intent(in) :: nbas, nocc
+    real(dp), intent(in) :: c0(nbas,nocc), g_hor(nbas,nocc)
+    real(dp), intent(out) :: c(nbas,nocc)
+    integer, intent(out) :: error
+!
+    real(dp), allocatable :: s(:), u(:,:), vt(:,:), svdwork(:), tau(:)
+    real(dp) :: norm, testwork(1)
+    real(dp), parameter :: small = 1.0d-12
+    integer :: info, i, j, lwork
+!
+    allocate(s(nocc),u(nbas,nocc),vt(nocc,nocc),stat=info)
+    if (info.ne.0) then
+        error = 1
+        return
+    end if
+!
+!   Compute the singular value decomposition of g_hor (g_hor = u s vt).
+!
+    c = g_hor
+    call dgesvd('s','s',nbas,nocc,c,nbas,s,u,nbas,vt,nocc,testwork,-1, &
+        & info)
+    lwork = int(testwork(1))
+    allocate(svdwork(lwork),stat=info)
+    if (info.ne.0) then
+        error = 2
+        return
+    end if
+    call dgesvd('s','s',nbas,nocc,c,nbas,s,u,nbas,vt,nocc,svdwork, &
+        & lwork,info)
+    if (info.ne.0) then
+        error = 3
+        return
+    end if
+!
+!   exp(c) = c0*v*cos(s) + u*sin(s)
+!
+!   compute c0*(vt)^t
+!
+    call dgemm('n','t',nbas,nocc,nocc,1.0d0,c0,nbas,vt,nocc,0.0d0,c, &
+        & nbas)
+!
+!   multiply for cos(s):
+!
+    do j = 1, nocc
+        c(:,j) = cos(s(j))*c(:,j)
+    end do
+!
+!   add u*sin(s)
+!
+    do j = 1, nocc
+        c(:,j) = c(:,j) + sin(s(j))*u(:,j)
+    end do
+!
+!   final multiplication by vt (which is in principle not mandatory)
+!
+    call dgemm('n','n',nbas,nocc,nocc,1.0d0,c,nbas,vt,nocc,0.0d0,u,nbas)
+    c = u
+!
+!   check that the matrix is indeed orthogonal:
+!
+    call dgemm('t','n',nocc,nocc,nbas,1.0d0,c,nbas,c,nbas,0.0d0,vt,nocc)
+!
+    do i = 1, nocc
+        vt(i,i) = vt(i,i) - 1.0d0
+    end do
+!
+    norm = 0.0d0
+    do i = 1, nocc
+        do j = 1, nocc
+            norm = max(norm,abs(vt(j,i)))
+        end do
+    end do
+!
+    if (norm.gt.small) then
+!
+!     re-orthogonalize c using the QR decomposition
+!
+      allocate(tau(nocc),stat=info)
+      if (info.ne.0) then
+          error = 4
+          return
+      end if
+!
+!     compute the qr decomposition. note that u = c.
+!
+      call dgeqrf(nbas,nocc,u,nbas,tau,svdwork,lwork,info)
+      if (info.ne.0) then
+          error = 5
+          return
+      end if
+!
+!     initialize c to the identity matrix
+!
+      c = 0.0d0
+      do i = 1, nocc
+          c(i,i) = 1.0d0
+      end do
+!
+!     extract the orthogonal matrix
+!
+      call dormqr('l','n',nbas,nocc,nocc,u,nbas,tau,c,nbas,svdwork, &
+          & lwork,info)
+      if (info.ne.0) then
+          error = 6
+          return
+      end if
+      deallocate(tau,stat=info)
+      if (info.ne.0) then
+          error = 7
+          return
+      end if
+    end if
+!
+    deallocate(s,u,vt,svdwork,stat=info)
+    if (info.ne.0) then
+        error = 8
+        return
+    end if
+!
+end subroutine grassmann_exp
+
+subroutine parallel_transport(c0,c1,dx0,dx1,nbas,nocc,error)
+!
+!   Given a response density dx0 (tangent to d0 = c0 c0^T) parallel
+!   transport it such that it is tangent to a new density
+!   (d1 = c1 c1^T), the result is stored in dx1.
+!   Note that the c0, c1, dx0 should be in orthonormalized atomic
+!   orbitals, the result is also returned in orthonormalized atomic
+!   orbitals. For closed shell calculations nocc is the number of pairs.
+!
+    implicit none
+    integer, intent(in) :: nbas, nocc
+    real(dp), intent(in) :: c0(nbas,nbas), c1(nbas,nbas), dx0(nbas,nbas)
+    real(dp), intent(out) :: dx1(nbas,nbas)
+    integer, intent(out) :: error
+!
+    real(dp), allocatable :: d0(:,:), g_h(:,:), g(:,:), comm(:,:), &
+       & u(:,:), s(:), vt(:,:), svdwork(:), q(:,:), expm(:,:)
+    integer :: info, i, lwork
+    real(dp) :: testwork(1)
+!
+    allocate(d0(nbas,nbas),g_h(nbas,nocc),g(nbas,nbas), &
+        & comm(nbas,nbas),u(nbas,nbas),s(nbas),vt(nbas,nbas), &
+        & q(nbas,nbas),expm(nbas,nbas),stat=info)
+    if (info.ne.0) then
+        error = 1
+        return
+    end if
+!
+!   Compute the starting density matrix.
+!
+    call dgemm('n','t',nbas,nbas,nocc,1.0d0,c0,nbas,c0,nbas,0.0d0,d0, &
+        & nbas)
+!
+!   Get the vector on the tangent (wrt c0) that identifies the geodesic
+!   on which we want to transport dx0.
+!
+    call log_gr(nbas,nocc,c0,c1,g_h)
+    call horlift_to_tan(g,g_h,c0,nbas,nocc,error)
+!
+!   Compute the commutator \Gamma D - D \Gamma.
+!
+    call dgemm('n','n',nbas,nbas,nbas,-1.0d0,d0,nbas,g,nbas,0.0d0, &
+        & comm,nbas)
+    call dgemm('n','n',nbas,nbas,nbas,1.0d0,g,nbas,d0,nbas,1.0d0, &
+        & comm,nbas)
+!
+!   Compute the SVD of the commutator.
+!
+    call dgesvd('s','s',nbas,nbas,comm,nbas,s,u,nbas,vt,nbas,testwork, &
+        & -1,info)
+    lwork = int(testwork(1))
+    allocate(svdwork(lwork),stat=info)
+    if (info.ne.0) then
+        error = 2
+        return
+    end if
+    call dgesvd('s','s',nbas,nbas,comm,nbas,s,u,nbas,vt,nbas,svdwork, &
+        & lwork,info)
+    if (info.ne.0) then
+        error = 2
+        return
+    end if
+!
+!   Compute sin(s)*v^T.
+!
+    do i = 1, nbas
+      vt(i,:) = sin(s(i))*vt(i,:)
+    end do
+!
+!   Compute q = cos(s)*u^T.
+!
+    do i = 1, nbas
+      q(i,:) = cos(s(i))*u(:,i)
+    end do
+!
+!   Compute exp(-comm) = u*cos(s)*u^T - u*sin(s)*v^t
+!
+    call dgemm('n','n',nbas,nbas,nbas,-1.0d0,u,nbas,vt,nbas,0.0d0, &
+        & expm,nbas)
+    call dgemm('n','n',nbas,nbas,nbas,1.0d0,u,nbas,q,nbas,1.0d0, &
+        & expm,nbas)
+!
+!   Compute first part of the result: dx0*exp(-comm)
+!
+    call dgemm('n','n',nbas,nbas,nbas,1.0d0,dx0,nbas,expm,nbas,0.0d0, &
+        & g,nbas)
+!
+!   Compute exp(comm) = u*cos(s)*u^T + u*sin(s)*v^t
+!
+    call dgemm('n','n',nbas,nbas,nbas,1.0d0,u,nbas,vt,nbas,0.0d0, &
+        & expm,nbas)
+    call dgemm('n','n',nbas,nbas,nbas,1.0d0,u,nbas,q,nbas,1.0d0,expm, &
+        & nbas)
+!
+!   Compute second part of the result: dx1 = exp(comm)*dx0*exp(-comm)
+!
+    call dgemm('n','n',nbas,nbas,nbas,1.0d0,expm,nbas,g,nbas,0.0d0, &
+        & dx1,nbas)
+!
+    deallocate(d0,g_h,g,comm,u,s,vt,q,expm,svdwork,stat=info)
+    if (info.ne.0) then
+        error = 3
+        return
+    end if
+!
+end subroutine parallel_transport
+
+subroutine horlift_to_tan(dx,g,c,nbas,nocc,error)
+!
+!   Given a horizontal lift (g) and the Löwdin normalized coefficient
+!   matrix (c), find the corresponding response density dx in oao.
+!
+    implicit none
+    integer, intent(in) :: nbas, nocc
+    real(dp), intent(in) :: c(nbas,nbas), g(nbas,nocc)
+    real(dp), intent(out) :: dx(nbas,nbas)
+    integer, intent(out) :: error
+!
+    real(dp), allocatable :: b(:,:), tmp(:,:)
+    integer :: info, nvir, i
+!
+    nvir = nbas - nocc
+!
+    allocate(b(nvir,nbas),tmp(nbas,nocc),stat=info)
+    if (info.ne.0) then
+        error = 1
+        return
+    end if
+!
+!   b = cvir^T * g
+!
+    call dgemm('T','N',nvir,nocc,nbas,1.0d0,c(1,nocc+1),nbas,g,nbas, &
+        & 0.0d0,b,nvir)
+!
+!   The result is
+!   dx = cvir * b * cocc^T + cocc @ b^T @ cvir^T
+!   but it is split in two contributions:
+!
+!   tmp = cvir * b
+!
+    call dgemm('N','N',nbas,nocc,nvir,1.0d0,c(1,nocc+1),nbas,b,nvir, &
+        & 0.0d0,tmp,nbas)
+!
+!   1: dx = tmp * cocc^T
+!
+    call dgemm('N','T',nbas,nbas,nocc,1.0d0,tmp,nbas,c,nbas,0.0d0,dx, &
+        & nbas)
+!
+!   2: dx += cocc * tmp^T
+!
+    dx = dx + transpose(dx)
+!   call dgemm('N','T',nbas,nbas,nocc,1.0d0,c,nbas,tmp,nbas,1.0d0,dx, &
+!       & nbas)
+!
+    deallocate(b,tmp,stat=info)
+    if (info.ne.0) then
+        error = 2
+        return
+    end if
+!
+end subroutine horlift_to_tan
+
+subroutine tan_to_horlift(dx,g,c,nbas,nocc)
+!
+!   Given a response density (dx) in oao and the Löwdin normalized
+!   coefficient matrix (c), find the corresponding horizontal lift g,
+!   also called Gamma.
+!
+    implicit none
+    integer, intent(in) :: nbas, nocc
+    real(dp), intent(in) :: c(nbas,nbas), dx(nbas,nbas)
+    real(dp), intent(out) :: g(nbas,nocc)
+!
+!   g = dx * cocc
+!
+    call dgemm('N','N',nbas,nocc,nbas,1.0d0,dx,nbas,c,nbas,0.0d0,g,nbas)
+!
+end subroutine tan_to_horlift
+
+subroutine tangent_deviation(dx,c,nbas,nocc,dev,error)
+!
+!   Given a transition density dx in oao, and the corresponding Löwdin
+!   normalized coefficient matrix c, check how far dx is from the
+!   tangent space.
+!
+    implicit none
+    integer, intent(in) :: nbas, nocc
+    real(dp), intent(in) :: c(nbas,nbas), dx(nbas,nbas)
+    real(dp), intent(out) :: dev
+    integer, intent(out) :: error
+!
+    real(dp), allocatable :: tmp(:,:), d(:,:)
+    real(dp) :: xx(1) = 0.0d0, dlange
+    integer :: info
+!
+    allocate(tmp(nbas,nbas),d(nbas,nbas),stat=info)
+    if (info.ne.0) then
+        error = 1
+        return
+    end if
+!
+!   Compute the density.
+!
+    call dgemm('N','T',nbas,nbas,nocc,1.0d0,c,nbas,c,nbas,0.0d0,d,nbas)
+!
+!   Compute tmp = dx*d + d*dx - dx
+!
+    call dgemm('N','N',nbas,nbas,nbas,1.0d0,dx,nbas,d,nbas,0.0d0,tmp, &
+        & nbas)
+    call dgemm('N','N',nbas,nbas,nbas,1.0d0,d,nbas,dx,nbas,1.0d0,tmp, &
+        & nbas)
+    tmp = tmp - dx
+!
+!   Compute the Frobenius norm of tmp.
+!
+    dev = dlange('F',nbas,nbas,tmp,nbas,xx)
+!
+    deallocate(tmp,d,stat=info)
+    if (info.ne.0) then
+        error = 2
+        return
+    end if
+!
+  end subroutine tangent_deviation
+
+  subroutine test_mappings(dx,c,nbas,nocc,error)
+!
+!   Check if the mappings from the tangent to the horizontal lift and
+!   back work.
+!
+    implicit none
+    integer, intent(in) :: nbas, nocc
+    real(dp), intent(in) :: c(nbas,nbas), dx(nbas,nbas)
+    integer, intent(out) :: error
+!
+    real(dp), allocatable :: g(:,:), tmp(:,:), dx_test(:,:)
+    integer :: info, j
+    real(dp) :: dev, dlange, xx(1) = 0.0d0
+!
+    allocate(g(nbas,nocc),tmp(nocc,nocc),dx_test(nbas,nbas), &
+        & stat=info)
+    if (info.ne.0) then
+        error = 1
+        return
+    end if
+!
+!   Check the deviation
+!
+    call tangent_deviation(dx,c,nbas,nocc,dev,error)
+    write(6,*) '|DX * D + D * DX - DX| = ', dev
+!
+!   Map the response density to a horizontal lift and check whether
+!   the result makes sense.
+!
+    call tan_to_horlift(dx,g,c,nbas,nocc)
+    call dgemm('T','N',nocc,nocc,nbas,1.0d0,c,nbas,g,nbas,0.0d0, &
+      & tmp,nocc)
+    dev = dlange('F',nocc,nocc,tmp,nocc,xx)
+    write(6,*) '|C^T Γ| = ', dev
+!   dev = dlange('F',nbas,nocc,g,nbas,xx)
+!   write(6,*) '|Γ| = ', dev
+!
+!   Map the horizontal lift back as a response density and check
+!   whether the result makes sense.
+!
+    call horlift_to_tan(dx_test,g,c,nbas,nocc,error)
+!   dev = dlange('F',nbas,nbas,dx_test,nbas,xx)
+!   write(6,*) '|DX_test| = ', dev
+    dx_test = dx_test - dx
+    dev = dlange('F',nbas,nbas,dx_test,nbas,xx)
+    write(6,*) '|DX - DX_test| = ', dev
+!   call tangent_deviation(dx_test,c,nbas,nocc,dev)
+!   write(6,*) '|DX_test * D + D * DX_test - DX_test| = ', dev
+!
+    deallocate(g,tmp,dx_test,stat=info)
+    if (info.ne.0) then
+        error = 2
+        return
+    end if
+end subroutine test_mappings
+
+end module gext
