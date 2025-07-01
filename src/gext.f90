@@ -5,81 +5,113 @@ implicit none
 integer, parameter :: dp = kind(1.0d0)
 
 type extrapolator_type
+    integer :: test
     real(dp), allocatable :: cs(:,:,:)
-    real(dp), allocatable :: matrices(:,:,:)
+    real(dp), allocatable :: gammas_hor(:,:,:)
     real(dp), allocatable :: descriptors(:,:)
+    real(dp), allocatable :: c0(:,:)
     integer :: q
     integer :: nocc
     integer :: nbas
+    integer :: n
     integer :: fitting
-    integer :: prelim_map
-    integer :: forward_map
-    integer :: backward_map
-    real(dp), allocatable :: c0(:,:)
+    logical :: initialized
+    logical :: tangent_set
 end type extrapolator_type
 
 contains
 
-subroutine init_extrapolator(extrapolator,q,nocc,nbas,fitting,error)
+subroutine test()
+    implicit none
+    write(6,*) "TEST"
+end subroutine test
+
+subroutine init_extrapolator(extrapolator,q,fitting,error)
 !
 !   Initialize the extrapolator with the input arguments.
 !
     implicit none
-    integer, intent(in) :: q, nocc, nbas
+    integer, intent(in) :: q
     type(extrapolator_type), intent(out) :: extrapolator
-    integer, intent(in), optional :: fitting
-    integer :: local_fitting
+    integer, intent(in) :: fitting
     integer, intent(out) :: error
-!
-    integer :: info
 !
     error = 0
 !
-    local_fitting = 1
-    if (present(fitting)) local_fitting = fitting
-!
-    extrapolator % nocc = nocc
-    extrapolator % nbas = nbas
-    extrapolator % fitting = local_fitting
+    extrapolator % test = 1234
+    extrapolator % fitting = fitting
     extrapolator % q = q
-!
-    allocate(extrapolator%cs(nbas,nocc,q),stat=info)
-    if (info.ne.0) then
-        error = 1
-        return
-    end if
+    extrapolator % n = 0
+    extrapolator % initialized = .false.
+    extrapolator % tangent_set = .false.
 !
 end subroutine init_extrapolator
 
-subroutine extrapolate(extrapolator,descriptor,guess_c,nd,error)
+subroutine guess_c(extrapolator,descriptor,nd,c,nbas,nocc,error)
 !
 !   Given a new descriptor, get a guess.
 !
     implicit none
     type(extrapolator_type), intent(inout) :: extrapolator
-    integer, intent(in) :: nd
+    integer, intent(in) :: nd, nbas, nocc
     real(dp), intent(in) :: descriptor(nd)
-    real(dp), intent(out) :: guess_c(extrapolator%nbas, &
-        & extrapolator%nocc)
+    real(dp), intent(out) :: c(nbas,nocc)
     integer, intent(out) :: error
-
+!
     error = 0
+    call grassmann_exp(extrapolator%c0,extrapolator%gammas_hor( &
+        :,:,mod(extrapolator%n-1,extrapolator%q)+1),c,nbas,nocc,error)
+    if (error.ne.0) return
+!
+end subroutine guess_c
 
-end subroutine extrapolate
-
-subroutine load_data(extrapolator,descriptor,c,nd,error)
+subroutine load_c(extrapolator,descriptor,nd,c,nbas,nocc,error)
 !
 !   Given the result of a calculation, update the extrapolator.
 !
     type(extrapolator_type), intent(inout) :: extrapolator
-    integer, intent(in) :: nd
-    real(dp), intent(in) :: c(extrapolator%nbas,extrapolator%nocc), &
-        & descriptor(nd)
+    integer, intent(in) :: nd, nbas, nocc
+    real(dp), intent(in) :: c(nbas,nocc), descriptor(nd)
     integer, intent(out) :: error
-
+!
+    real(dp), allocatable :: gamma_hor(:,:)
+    integer :: info
+!
     error = 0
-
-end subroutine load_data
+    extrapolator%n = extrapolator%n + 1
+!
+    if (.not.extrapolator%initialized) then
+        call allocate_extrapolator(extrapolator,nbas,nocc,nd,error)
+        if (error.ne.0) return
+    end if
+    extrapolator%descriptors(:,mod(extrapolator%n-1,extrapolator%q)+1) &
+        & = descriptor(:)
+!
+    write(6,*) nbas, nocc
+    allocate(gamma_hor(nbas,nocc),stat=info)
+    if (info.ne.0) then
+        error = 1
+        return
+    end if
+!
+    if (.not.extrapolator%tangent_set) then
+        extrapolator%c0 = c
+        extrapolator%tangent_set = .true.
+        gamma_hor = 0.0d0
+    else
+        call grassmann_log(extrapolator%c0,c,gamma_hor,nbas,nocc,error)
+        if (error.ne.0) return
+    end if
+    extrapolator%gammas_hor(:,:, &
+        & mod(extrapolator%n-1,extrapolator%q)+1) = gamma_hor(:,:)
+!
+    deallocate(gamma_hor,stat=info)
+    if (info.ne.0) then
+        error = 2
+        return
+    end if
+!
+end subroutine load_c
 
 subroutine free_extrapolator(extrapolator,error)
 !
@@ -87,6 +119,30 @@ subroutine free_extrapolator(extrapolator,error)
 !
     type(extrapolator_type), intent(inout) :: extrapolator
     integer, intent(out) :: error
+!
+    integer :: info
+!
+    if (allocated(extrapolator%descriptors)) then
+        deallocate(extrapolator%descriptors,stat=info)
+        if (info.ne.0) then
+            error = 3
+            return
+        end if
+    end if
+    if (allocated(extrapolator%gammas_hor)) then
+        deallocate(extrapolator%gammas_hor,stat=info)
+        if (info.ne.0) then
+            error = 4
+            return
+        end if
+    end if
+    if (allocated(extrapolator%c0)) then
+        deallocate(extrapolator%c0,stat=info)
+        if (info.ne.0) then
+            error = 5
+            return
+        end if
+    end if
 !
 end subroutine free_extrapolator
 
@@ -214,6 +270,38 @@ end subroutine get_sqrt_overlap
 
 ! Internal functions
 
+subroutine allocate_extrapolator(extrapolator,nbas,nocc,nd,error)
+!
+!   Allocate the buffers and maps used by the extrapolator.
+!
+    implicit none
+    type(extrapolator_type), intent(inout) :: extrapolator
+    integer, intent(in) :: nbas, nocc, nd
+    integer, intent(out) :: error
+!
+    integer :: info
+!
+    error = 0
+!
+    extrapolator%initialized = .true.
+!
+    allocate(extrapolator%descriptors(nd,extrapolator%q),stat=info)
+    if (info.ne.0) then
+        error = 1
+        return
+    end if
+!
+!   Extrapolation of tangent vectors (horizontal lifts).
+!
+    allocate(extrapolator%gammas_hor(nbas,nocc,extrapolator%q), &
+        & extrapolator%c0(nbas,nocc),stat=info)
+    if (info.ne.0) then
+        error = 2
+        return
+    end if
+!
+end subroutine allocate_extrapolator
+
 subroutine qtr_fitting(descriptors,target_descriptor,eps,coefficients, &
         & nd,q,error)
     implicit none
@@ -244,18 +332,18 @@ subroutine ls_fitting(descriptors,target_descriptor,eps, &
     integer, intent(out) :: error
 end subroutine ls_fitting
 
-subroutine grassmann_log(c0,c,g_hor,nbas,nocc,error)
+subroutine grassmann_log(c0,c,gamma_hor,nbas,nocc,error)
 !
 !   Given the reference coefficient matrix (c0), compute the Grassmann
-!   logarithm (g_hor) of a given coefficient matrix (c). The coefficient
+!   logarithm (gamma_hor) of a given coefficient matrix (c). The coefficient
 !   matrices are Löwdin normalized and of size (nbas,nocc). The result
-!   (g_hor) is the horizontal lift of the tangent vector (to c0) of size
+!   (gamma_hor) is the horizontal lift of the tangent vector (to c0) of size
 !   (nbas,nocc).
 !
     implicit none
     integer, intent(in) :: nbas, nocc
     real(dp), intent(in) :: c0(nbas,nocc), c(nbas,nocc)
-    real(dp), intent(out) :: g_hor(nbas,nocc)
+    real(dp), intent(out) :: gamma_hor(nbas,nocc)
     integer, intent(out) :: error
 !
     real(dp), allocatable :: z(:,:), w(:,:), iwork(:), svdwork(:), &
@@ -319,7 +407,7 @@ subroutine grassmann_log(c0,c,g_hor,nbas,nocc,error)
 !
 !   Compute log(c) = z^T.
 !
-    g_hor = transpose(z)
+    gamma_hor = transpose(z)
 !
     deallocate(z,w,s,u,vt,iwork,svdwork,stat=info)
     if (info.ne.0) then
@@ -329,16 +417,16 @@ subroutine grassmann_log(c0,c,g_hor,nbas,nocc,error)
 !
 end subroutine grassmann_log
 
-subroutine grassmann_exp(c0,g_hor,c,nbas,nocc,error)
+subroutine grassmann_exp(c0,gamma_hor,c,nbas,nocc,error)
 !
 !   Given the reference coefficient matrix (c0), compute the Grassmann
-!   exponential (c) of a given horizontal lift (g_hor). The coefficient
+!   exponential (c) of a given horizontal lift (gamma_hor). The coefficient
 !   matrices are Löwdin normalized and of size (nbas,nocc). The
-!   horizontal lift (g_hor) is of size (nbas,nocc).
+!   horizontal lift (gamma_hor) is of size (nbas,nocc).
 !
     implicit none
     integer, intent(in) :: nbas, nocc
-    real(dp), intent(in) :: c0(nbas,nocc), g_hor(nbas,nocc)
+    real(dp), intent(in) :: c0(nbas,nocc), gamma_hor(nbas,nocc)
     real(dp), intent(out) :: c(nbas,nocc)
     integer, intent(out) :: error
 !
@@ -353,9 +441,9 @@ subroutine grassmann_exp(c0,g_hor,c,nbas,nocc,error)
         return
     end if
 !
-!   Compute the singular value decomposition of g_hor (g_hor = u s vt).
+!   Compute the singular value decomposition of gamma_hor (gamma_hor = u s vt).
 !
-    c = g_hor
+    c = gamma_hor
     call dgesvd('s','s',nbas,nocc,c,nbas,s,u,nbas,vt,nocc,testwork,-1, &
         & info)
     lwork = int(testwork(1))
@@ -494,7 +582,7 @@ subroutine parallel_transport(c0,c1,dx0,dx1,nbas,nocc,error)
 !   Get the vector on the tangent (wrt c0) that identifies the geodesic
 !   on which we want to transport dx0.
 !
-    call log_gr(nbas,nocc,c0,c1,g_h)
+    call grassmann_log(c0,c1,g_h,nbas,nocc,error)
     call horlift_to_tan(g,g_h,c0,nbas,nocc,error)
 !
 !   Compute the commutator \Gamma D - D \Gamma.

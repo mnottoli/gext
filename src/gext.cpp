@@ -1,50 +1,54 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/numpy.h>
-#include <memory>
 
 extern "C" {
   struct extrapolator_type {
     void* data;
   };
 
-  void init_c(extrapolator_type* e, int q, int nocc, int nbas, int fitting, int* error);
-  void extrapolate_c(extrapolator_type* e, const double* descriptor, double* guess_c, int nd, int* error);
-  void load_data_c(extrapolator_type* e, const double* descriptor, const double* c, int nd, int* error);
-  void free_c(extrapolator_type* e, int* error);
-}
+  void c_test(extrapolator_type* e);
+
+  void c_init_extrapolator(extrapolator_type* e, int q, int fitting, int* error);
+  void c_guess_c(extrapolator_type* e, const double* descriptor, int nd, double* c, int nbas, int nocc, int* error);
+  void c_load_c(extrapolator_type* e, const double* descriptor, int nd, const double* c, int nbas, int nocc, int* error);
+  void c_free_extrapolator(extrapolator_type* e, int* error);
+};
 
 namespace py = pybind11;
+using namespace pybind11::literals;
+using array_f_t = py::array_t<double, py::array::f_style | py::array::forcecast>;
 
-class PyExtrapolator {
+class Extrapolator {
 public:
-  PyExtrapolator(int q, int nocc, int nbas, int fitting = 0) {
+  Extrapolator(int q, int fitting = 0) {
     int err;
-    init_c(&e, q, nocc, nbas, fitting, &err);
-    if (err != 0) throw std::runtime_error("Initialization failed.");
-    this->nocc = nocc;
-    this->nbas = nbas;
+    c_init_extrapolator(&e, q, fitting, &err);
+    if (err != 0) throw std::runtime_error("Initialization failed with code " + std::to_string(err));
   }
 
-  ~PyExtrapolator() {
+  ~Extrapolator() {
     int err;
-    free_c(&e, &err);
+    c_free_extrapolator(&e, &err);
   }
 
-  py::array_t<double> extrapolate(py::array_t<double> descriptor) {
-    auto desc = descriptor.unchecked<1>();
-    py::array_t<double> result({nbas, nocc});
+  array_f_t guess_c(array_f_t descriptor) {
+    array_f_t c({nbas, nocc});
     int err;
-    extrapolate_c(&e, desc.data(0), result.mutable_data(), desc.shape(0), &err);
-    if (err != 0) throw std::runtime_error("Extrapolate failed.");
-    return result;
+    c_guess_c(&e, descriptor.data(), descriptor.shape(0), c.mutable_data(), c.shape(0), c.shape(1), &err);
+    if (err != 0) throw std::runtime_error("Guessing failed with code " + std::to_string(err));
+    return c;
   }
 
-  void load_data(py::array_t<double> descriptor, py::array_t<double> c) {
-    auto desc = descriptor.unchecked<1>();
-    auto coeff = c.unchecked<2>();
+  void load_c(array_f_t descriptor, array_f_t c) {
     int err;
-    load_data_c(&e, desc.data(0), coeff.data(0), desc.shape(0), &err);
-    if (err != 0) throw std::runtime_error("Load data failed.");
+    this->nbas = c.shape(0);
+    this->nocc = c.shape(1);
+    c_load_c(&e, descriptor.data(), descriptor.shape(0), c.data(), c.shape(0), c.shape(1), &err);
+    if (err != 0) throw std::runtime_error("Data loading failed with code " + std::to_string(err));
+  }
+
+  void test() {
+    c_test(&e);
   }
 
 private:
@@ -52,9 +56,10 @@ private:
   int nocc, nbas;
 };
 
-PYBIND11_MODULE(extrapolator, m) {
-  py::class_<PyExtrapolator>(m, "Extrapolator")
-    .def(py::init<int, int, int, int>(), py::arg("q"), py::arg("nocc"), py::arg("nbas"), py::arg("fitting") = 0)
-    .def("extrapolate", &PyExtrapolator::extrapolate)
-    .def("load_data", &PyExtrapolator::load_data);
+PYBIND11_MODULE(gext, m) {
+  py::class_<Extrapolator>(m, "Extrapolator")
+    .def(py::init<int, int>(), py::arg("q"), py::arg("fitting") = 0)
+    .def("guess_c", &Extrapolator::guess_c)
+    .def("load_c", &Extrapolator::load_c)
+    .def("test", &Extrapolator::test);
 }
