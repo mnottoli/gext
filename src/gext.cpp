@@ -6,8 +6,6 @@ extern "C" {
     void* data;
   };
 
-  void c_test(extrapolator_type* e);
-
   void c_init_extrapolator(extrapolator_type* e, int q, int fitting, int* error);
   void c_guess_c(extrapolator_type* e, const double* descriptor, int nd, double* c, int nbas, int nocc, int* error);
   void c_load_c(extrapolator_type* e, const double* descriptor, int nd, const double* c, int nbas, int nocc, int* error);
@@ -47,10 +45,6 @@ public:
     if (err != 0) throw std::runtime_error("Data loading failed with code " + std::to_string(err));
   }
 
-  void test() {
-    c_test(&e);
-  }
-
 private:
   extrapolator_type e;
   int nocc, nbas;
@@ -60,6 +54,5 @@ PYBIND11_MODULE(gext, m) {
   py::class_<Extrapolator>(m, "Extrapolator")
     .def(py::init<int, int>(), py::arg("q"), py::arg("fitting") = 0)
     .def("guess_c", &Extrapolator::guess_c)
-    .def("load_c", &Extrapolator::load_c)
-    .def("test", &Extrapolator::test);
+    .def("load_c", &Extrapolator::load_c);
 }

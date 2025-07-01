@@ -21,11 +21,6 @@ end type extrapolator_type
 
 contains
 
-subroutine test()
-    implicit none
-    write(6,*) "TEST"
-end subroutine test
-
 subroutine init_extrapolator(extrapolator,q,fitting,error)
 !
 !   Initialize the extrapolator with the input arguments.
@@ -38,7 +33,6 @@ subroutine init_extrapolator(extrapolator,q,fitting,error)
 !
     error = 0
 !
-    extrapolator % test = 1234
     extrapolator % fitting = fitting
     extrapolator % q = q
     extrapolator % n = 0
@@ -47,21 +41,51 @@ subroutine init_extrapolator(extrapolator,q,fitting,error)
 !
 end subroutine init_extrapolator
 
-subroutine guess_c(extrapolator,descriptor,nd,c,nbas,nocc,error)
+subroutine guess_c(extrapolator,target_descriptor,nd,c,nbas,nocc,error)
 !
 !   Given a new descriptor, get a guess.
 !
     implicit none
     type(extrapolator_type), intent(inout) :: extrapolator
     integer, intent(in) :: nd, nbas, nocc
-    real(dp), intent(in) :: descriptor(nd)
+    real(dp), intent(in) :: target_descriptor(nd)
     real(dp), intent(out) :: c(nbas,nocc)
     integer, intent(out) :: error
 !
+    real(dp), allocatable :: coefficients(:), gamma_guess(:,:)
+    integer :: info
+!
     error = 0
-    call grassmann_exp(extrapolator%c0,extrapolator%gammas_hor( &
-        :,:,mod(extrapolator%n-1,extrapolator%q)+1),c,nbas,nocc,error)
+!
+    allocate(coefficients(extrapolator%q),gamma_guess(nbas,nocc), &
+        & stat=info)
+    if (info.ne.0) then
+        error = 1
+        return
+    end if
+!
+!   Given the new descriptor, find the linear combination coefficients.
+!
+    call ls_fitting(extrapolator%descriptors,nd,extrapolator%q, &
+        & target_descriptor,1.0d-4,coefficients,error)
     if (error.ne.0) return
+!
+!   Construct the linear combinations of previous tangent vectors.
+!
+    call dgemv("n",nbas*nocc,extrapolator%q,1.0d0, &
+        & extrapolator%gammas_hor,nbas*nocc,coefficients,1,0.0d0, &
+        & gamma_guess,1)
+!
+!   Map the guess tangent vector back to the manifold.
+!
+    call grassmann_exp(extrapolator%c0,gamma_guess,c,nbas,nocc,error)
+    if (error.ne.0) return
+!
+    deallocate(coefficients,gamma_guess,stat=info)
+    if (info.ne.0) then
+        error = 2
+        return
+    end if
 !
 end subroutine guess_c
 
@@ -87,10 +111,9 @@ subroutine load_c(extrapolator,descriptor,nd,c,nbas,nocc,error)
     extrapolator%descriptors(:,mod(extrapolator%n-1,extrapolator%q)+1) &
         & = descriptor(:)
 !
-    write(6,*) nbas, nocc
     allocate(gamma_hor(nbas,nocc),stat=info)
     if (info.ne.0) then
-        error = 1
+        error = 3
         return
     end if
 !
@@ -107,7 +130,7 @@ subroutine load_c(extrapolator,descriptor,nd,c,nbas,nocc,error)
 !
     deallocate(gamma_hor,stat=info)
     if (info.ne.0) then
-        error = 2
+        error = 4
         return
     end if
 !
@@ -125,21 +148,21 @@ subroutine free_extrapolator(extrapolator,error)
     if (allocated(extrapolator%descriptors)) then
         deallocate(extrapolator%descriptors,stat=info)
         if (info.ne.0) then
-            error = 3
+            error = 5
             return
         end if
     end if
     if (allocated(extrapolator%gammas_hor)) then
         deallocate(extrapolator%gammas_hor,stat=info)
         if (info.ne.0) then
-            error = 4
+            error = 6
             return
         end if
     end if
     if (allocated(extrapolator%c0)) then
         deallocate(extrapolator%c0,stat=info)
         if (info.ne.0) then
-            error = 5
+            error = 7
             return
         end if
     end if
@@ -211,7 +234,7 @@ subroutine get_sqrt_overlap(ovlp,sqrt_ovlp,nbas,error)
 !
     allocate(eigval(nbas),tmp(nbas,nbas),wor(1),iwor(1),stat=info)
     if (info.ne.0) then
-        error = 1
+        error = 8
         return
     end if
 !
@@ -221,7 +244,7 @@ subroutine get_sqrt_overlap(ovlp,sqrt_ovlp,nbas,error)
     liwor = -1
     call dsyevd('V','U',nbas,ovlp,nbas,eigval,wor,lwor,iwor,liwor,info)
     if (info.ne.0) then
-        error = 2
+        error = 9
         return
     end if
 !
@@ -229,13 +252,13 @@ subroutine get_sqrt_overlap(ovlp,sqrt_ovlp,nbas,error)
     liwor = iwor(1)
     deallocate(wor,iwor,stat=info)
     if (info.ne.0) then
-        error = 3
+        error = 10
         return
     end if
 !
     allocate(wor(lwor),iwor(liwor),stat=info)
     if (info.ne.0) then
-        error = 4
+        error = 11
         return
     end if
 !
@@ -243,7 +266,7 @@ subroutine get_sqrt_overlap(ovlp,sqrt_ovlp,nbas,error)
 !
     call dsyevd('V','U',nbas,ovlp,nbas,eigval,wor,lwor,iwor,liwor,info)
     if (info.ne.0) then
-        error = 5
+        error = 12
         return
     end if
 !
@@ -262,7 +285,7 @@ subroutine get_sqrt_overlap(ovlp,sqrt_ovlp,nbas,error)
 !
     deallocate(wor,iwor,eigval,tmp,stat=info)
     if (info.ne.0) then
-        error = 6
+        error = 13
         return
     end if
 !
@@ -287,7 +310,7 @@ subroutine allocate_extrapolator(extrapolator,nbas,nocc,nd,error)
 !
     allocate(extrapolator%descriptors(nd,extrapolator%q),stat=info)
     if (info.ne.0) then
-        error = 1
+        error = 14
         return
     end if
 !
@@ -296,14 +319,14 @@ subroutine allocate_extrapolator(extrapolator,nbas,nocc,nd,error)
     allocate(extrapolator%gammas_hor(nbas,nocc,extrapolator%q), &
         & extrapolator%c0(nbas,nocc),stat=info)
     if (info.ne.0) then
-        error = 2
+        error = 15
         return
     end if
 !
 end subroutine allocate_extrapolator
 
-subroutine qtr_fitting(descriptors,target_descriptor,eps,coefficients, &
-        & nd,q,error)
+subroutine qtr_fitting(descriptors,nd,q,target_descriptor,eps,coefficients, &
+        & error)
     implicit none
     integer, intent(in) :: nd, q
     real(dp), intent(in) :: descriptors(nd, q), target_descriptor(nd), &
@@ -312,8 +335,8 @@ subroutine qtr_fitting(descriptors,target_descriptor,eps,coefficients, &
     integer, intent(out) :: error
 end subroutine qtr_fitting
 
-subroutine diff_fitting(descriptors,target_descriptor,eps, &
-        & coefficients,nd,q,error)
+subroutine diff_fitting(descriptors,nd,q,target_descriptor,eps, &
+        & coefficients,error)
     implicit none
     integer, intent(in) :: nd, q
     real(dp), intent(in) :: descriptors(nd, q), target_descriptor(nd), &
@@ -322,14 +345,61 @@ subroutine diff_fitting(descriptors,target_descriptor,eps, &
     integer, intent(out) :: error
 end subroutine diff_fitting
 
-subroutine ls_fitting(descriptors,target_descriptor,eps, &
-        & coefficients,nd,q,error)
+subroutine ls_fitting(descriptors,nd,q,target_descriptor,eps, &
+        & coefficients,error)
+!
+!   Given a matrix of descriptors of size (nd,q) and a target descriptor
+!   of size (nd), find the linear combination that best approximates it.
+!   The argument eps sets the Tikhonov regularization.
+!
     implicit none
     integer, intent(in) :: nd, q
     real(dp), intent(in) :: descriptors(nd, q), target_descriptor(nd), &
         & eps
     real(dp), intent(out) :: coefficients(q)
     integer, intent(out) :: error
+!
+    real(dp), allocatable :: a(:,:)
+    integer :: info, i
+!
+    error = 0
+!
+    allocate(a(q,q),stat=info)
+    if (info.ne.0) then
+        error = 16
+        return
+    end if
+!
+!   Given the descriptor matrix (D), compute A := D^T D.
+!
+    call dgemm("t","n",q,q,nd,1.0d0,descriptors,nd,descriptors,nd, &
+        & 0.0d0,a,q)
+!
+!   Add the regularization to the diagonal.
+!
+    do i = 1, q
+        a(i,i) = a(i,i) + eps**2
+    end do
+!
+!   Get the RHS b := D^T target.
+!
+    call dgemv("t",nd,q,1.0d0,descriptors,nd,target_descriptor,1, &
+        & 0.0d0,coefficients,1)
+!
+!   Solve the linear system A coeff = b.
+!
+    call dposv('u',q,1,a,q,coefficients,q,info)
+    if (info.ne.0) then
+        error = 17
+        return
+    end if
+!
+    deallocate(a,stat=info)
+    if (info.ne.0) then
+        error = 18
+        return
+    end if
+!
 end subroutine ls_fitting
 
 subroutine grassmann_log(c0,c,gamma_hor,nbas,nocc,error)
@@ -351,10 +421,12 @@ subroutine grassmann_log(c0,c,gamma_hor,nbas,nocc,error)
     integer :: info, i, j, lwork
     real(dp) :: testwork(1)
 !
+    error = 0
+!
     allocate(z(nocc,nbas),w(nbas,nocc),iwork(nocc),s(nocc), &
         & u(nocc,nbas),vt(nocc,nbas),stat=info)
     if (info.ne.0) then
-        error = 1
+        error = 19
         return
     end if
 !
@@ -372,7 +444,7 @@ subroutine grassmann_log(c0,c,gamma_hor,nbas,nocc,error)
 !
     call dgesv(nocc,nbas,z,nocc,iwork,w,nocc,info)
     if (info.ne.0) then
-        error = 2
+        error = 20
         return
     end if
 !
@@ -383,13 +455,13 @@ subroutine grassmann_log(c0,c,gamma_hor,nbas,nocc,error)
     lwork = int(testwork(1))
     allocate(svdwork(lwork),stat=info)
     if (info.ne.0) then
-        error = 3
+        error = 21
         return
     end if
     call dgesvd('s','s',nocc,nbas,w,nocc,s,u,nocc,vt,nocc,svdwork, &
         & lwork,info)
     if (info.ne.0) then
-        error = 4
+        error = 22
         return
     end if
 !
@@ -411,7 +483,7 @@ subroutine grassmann_log(c0,c,gamma_hor,nbas,nocc,error)
 !
     deallocate(z,w,s,u,vt,iwork,svdwork,stat=info)
     if (info.ne.0) then
-        error = 5
+        error = 23
         return
     end if
 !
@@ -435,9 +507,11 @@ subroutine grassmann_exp(c0,gamma_hor,c,nbas,nocc,error)
     real(dp), parameter :: small = 1.0d-12
     integer :: info, i, j, lwork
 !
+    error = 0
+!
     allocate(s(nocc),u(nbas,nocc),vt(nocc,nocc),stat=info)
     if (info.ne.0) then
-        error = 1
+        error = 24
         return
     end if
 !
@@ -449,13 +523,13 @@ subroutine grassmann_exp(c0,gamma_hor,c,nbas,nocc,error)
     lwork = int(testwork(1))
     allocate(svdwork(lwork),stat=info)
     if (info.ne.0) then
-        error = 2
+        error = 25
         return
     end if
     call dgesvd('s','s',nbas,nocc,c,nbas,s,u,nbas,vt,nocc,svdwork, &
         & lwork,info)
     if (info.ne.0) then
-        error = 3
+        error = 26
         return
     end if
 !
@@ -504,7 +578,7 @@ subroutine grassmann_exp(c0,gamma_hor,c,nbas,nocc,error)
 !
       allocate(tau(nocc),stat=info)
       if (info.ne.0) then
-          error = 4
+          error = 27
           return
       end if
 !
@@ -512,7 +586,7 @@ subroutine grassmann_exp(c0,gamma_hor,c,nbas,nocc,error)
 !
       call dgeqrf(nbas,nocc,u,nbas,tau,svdwork,lwork,info)
       if (info.ne.0) then
-          error = 5
+          error = 28
           return
       end if
 !
@@ -528,19 +602,19 @@ subroutine grassmann_exp(c0,gamma_hor,c,nbas,nocc,error)
       call dormqr('l','n',nbas,nocc,nocc,u,nbas,tau,c,nbas,svdwork, &
           & lwork,info)
       if (info.ne.0) then
-          error = 6
+          error = 29
           return
       end if
       deallocate(tau,stat=info)
       if (info.ne.0) then
-          error = 7
+          error = 30
           return
       end if
     end if
 !
     deallocate(s,u,vt,svdwork,stat=info)
     if (info.ne.0) then
-        error = 8
+        error = 31
         return
     end if
 !
@@ -566,11 +640,13 @@ subroutine parallel_transport(c0,c1,dx0,dx1,nbas,nocc,error)
     integer :: info, i, lwork
     real(dp) :: testwork(1)
 !
+    error = 0
+!
     allocate(d0(nbas,nbas),g_h(nbas,nocc),g(nbas,nbas), &
         & comm(nbas,nbas),u(nbas,nbas),s(nbas),vt(nbas,nbas), &
         & q(nbas,nbas),expm(nbas,nbas),stat=info)
     if (info.ne.0) then
-        error = 1
+        error = 32
         return
     end if
 !
@@ -599,13 +675,13 @@ subroutine parallel_transport(c0,c1,dx0,dx1,nbas,nocc,error)
     lwork = int(testwork(1))
     allocate(svdwork(lwork),stat=info)
     if (info.ne.0) then
-        error = 2
+        error = 33
         return
     end if
     call dgesvd('s','s',nbas,nbas,comm,nbas,s,u,nbas,vt,nbas,svdwork, &
         & lwork,info)
     if (info.ne.0) then
-        error = 2
+        error = 34
         return
     end if
 !
@@ -647,7 +723,7 @@ subroutine parallel_transport(c0,c1,dx0,dx1,nbas,nocc,error)
 !
     deallocate(d0,g_h,g,comm,u,s,vt,q,expm,svdwork,stat=info)
     if (info.ne.0) then
-        error = 3
+        error = 35
         return
     end if
 !
@@ -669,9 +745,11 @@ subroutine horlift_to_tan(dx,g,c,nbas,nocc,error)
 !
     nvir = nbas - nocc
 !
+    error = 0
+!
     allocate(b(nvir,nbas),tmp(nbas,nocc),stat=info)
     if (info.ne.0) then
-        error = 1
+        error = 36
         return
     end if
 !
@@ -702,7 +780,7 @@ subroutine horlift_to_tan(dx,g,c,nbas,nocc,error)
 !
     deallocate(b,tmp,stat=info)
     if (info.ne.0) then
-        error = 2
+        error = 37
         return
     end if
 !
@@ -741,9 +819,11 @@ subroutine tangent_deviation(dx,c,nbas,nocc,dev,error)
     real(dp) :: xx(1) = 0.0d0, dlange
     integer :: info
 !
+    error = 0
+!
     allocate(tmp(nbas,nbas),d(nbas,nbas),stat=info)
     if (info.ne.0) then
-        error = 1
+        error = 38
         return
     end if
 !
@@ -765,7 +845,7 @@ subroutine tangent_deviation(dx,c,nbas,nocc,dev,error)
 !
     deallocate(tmp,d,stat=info)
     if (info.ne.0) then
-        error = 2
+        error = 39
         return
     end if
 !
@@ -785,10 +865,12 @@ subroutine tangent_deviation(dx,c,nbas,nocc,dev,error)
     integer :: info, j
     real(dp) :: dev, dlange, xx(1) = 0.0d0
 !
+    error = 0
+!
     allocate(g(nbas,nocc),tmp(nocc,nocc),dx_test(nbas,nbas), &
         & stat=info)
     if (info.ne.0) then
-        error = 1
+        error = 40
         return
     end if
 !
@@ -822,7 +904,7 @@ subroutine tangent_deviation(dx,c,nbas,nocc,dev,error)
 !
     deallocate(g,tmp,dx_test,stat=info)
     if (info.ne.0) then
-        error = 2
+        error = 41
         return
     end if
 end subroutine test_mappings
