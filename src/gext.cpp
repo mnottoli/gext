@@ -6,7 +6,7 @@ extern "C" {
     void* data;
   };
 
-  void c_init_extrapolator(extrapolator_type* e, int q, int fitting, int* error);
+  void c_init_extrapolator(extrapolator_type* e, int q, int fitting, double eps, int* error);
   void c_guess_c(extrapolator_type* e, const double* descriptor, int nd, double* c, int nbas, int nocc, int* error);
   void c_load_c(extrapolator_type* e, const double* descriptor, int nd, const double* c, int nbas, int nocc, int* error);
   void c_free_extrapolator(extrapolator_type* e, int* error);
@@ -18,9 +18,9 @@ using array_f_t = py::array_t<double, py::array::f_style | py::array::forcecast>
 
 class Extrapolator {
 public:
-  Extrapolator(int q, int fitting = 0) {
+  Extrapolator(int q, int fitting, double eps) {
     int err;
-    c_init_extrapolator(&e, q, fitting, &err);
+    c_init_extrapolator(&e, q, fitting, eps, &err);
     if (err != 0) throw std::runtime_error("Initialization failed with code " + std::to_string(err));
   }
 
@@ -52,7 +52,7 @@ private:
 
 PYBIND11_MODULE(gext, m) {
   py::class_<Extrapolator>(m, "Extrapolator")
-    .def(py::init<int, int>(), py::arg("q"), py::arg("fitting") = 0)
+    .def(py::init<int, int, double>(), py::arg("q"), py::arg("fitting"), py::arg("eps"))
     .def("guess_c", &Extrapolator::guess_c)
     .def("load_c", &Extrapolator::load_c);
 }

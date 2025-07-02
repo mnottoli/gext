@@ -18,7 +18,7 @@ F90_OBJS = $(patsubst $(SRC_DIR)/%.f90,$(BUILD_DIR)/%.o,$(F90_SRCS))
 
 # Flags
 #FFLAGS = -O2 -fPIC -J$(BUILD_DIR)
-FFLAGS = -fcheck=all -fbacktrace -J$(BUILD_DIR)
+FFLAGS = -Og -fcheck=all -fbacktrace -J$(BUILD_DIR)
 CXXFLAGS = -O2 -fPIC -std=c++17 $(PYTHON_INC) $(PYBIND11_INC)
 
 LIBS = -llapack -lblas

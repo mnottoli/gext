@@ -17,25 +17,52 @@ type extrapolator_type
     integer :: fitting
     logical :: initialized
     logical :: tangent_set
+    real(dp) :: eps
 end type extrapolator_type
 
 contains
 
-subroutine init_extrapolator(extrapolator,q,fitting,error)
+subroutine init_extrapolator(extrapolator,q,fitting,eps,error)
 !
 !   Initialize the extrapolator with the input arguments.
 !
+!       q:         Previous steps used in the extrapolation.
+!       fitting:   Fitting scheme, the possible options are:
+!                      0: least square fitting
+!                      1: difference fitting
+!                      2: quasi time reversible fitting
+!       eps:       Regularization.
+!
     implicit none
     integer, intent(in) :: q
+    real(dp), intent(in) :: eps
     type(extrapolator_type), intent(out) :: extrapolator
     integer, intent(in) :: fitting
     integer, intent(out) :: error
 !
     error = 0
 !
+!   Perform some sanity check on the arguments.
+!
+    if (eps.lt.0) then
+        error = 1
+        return
+    end if
+    if (q.lt.2) then
+        error = 1
+        return
+    end if
+    if ((fitting.lt.0).or.(fitting.gt.2)) then
+        error = 1
+        return
+    end if
+!
+!   Set the variables.
+!
     extrapolator % fitting = fitting
     extrapolator % q = q
     extrapolator % n = 0
+    extrapolator % eps = eps
     extrapolator % initialized = .false.
     extrapolator % tangent_set = .false.
 !
@@ -53,7 +80,7 @@ subroutine guess_c(extrapolator,target_descriptor,nd,c,nbas,nocc,error)
     integer, intent(out) :: error
 !
     real(dp), allocatable :: coefficients(:), gamma_guess(:,:)
-    integer :: info
+    integer :: info, q, last
 !
     error = 0
 !
@@ -66,13 +93,39 @@ subroutine guess_c(extrapolator,target_descriptor,nd,c,nbas,nocc,error)
 !
 !   Given the new descriptor, find the linear combination coefficients.
 !
-    call ls_fitting(extrapolator%descriptors,nd,extrapolator%q, &
-        & target_descriptor,1.0d-4,coefficients,error)
+!   1) Set up the variables. The last added step is important for
+!   fitting schemes that use the order of the data (diff, qtr).
+!
+    q = min(extrapolator%n,extrapolator%q)
+    if (q.lt.2) then
+        error = 42
+        return
+    end if
+    last = mod(extrapolator%n-1,extrapolator%q) + 1
+!
+!   2) Actual fitting.
+!
+    if (extrapolator%fitting.eq.0) then
+        call ls_fitting(extrapolator%descriptors,nd,q, &
+            & target_descriptor,extrapolator%eps,coefficients,&
+            & error)
+    else if (extrapolator%fitting.eq.1) then
+        call diff_fitting(extrapolator%descriptors,nd,q, &
+            & target_descriptor,extrapolator%eps,coefficients,&
+            & last,error)
+    else if (extrapolator%fitting.eq.2) then
+        call tr_fitting(extrapolator%descriptors,nd,q, &
+            & target_descriptor,extrapolator%eps,coefficients,&
+            & last,error)
+    else
+        error = 43
+        return
+    end if
     if (error.ne.0) return
 !
 !   Construct the linear combinations of previous tangent vectors.
 !
-    call dgemv("n",nbas*nocc,extrapolator%q,1.0d0, &
+    call dgemv("n",nbas*nocc,q,1.0d0, &
         & extrapolator%gammas_hor,nbas*nocc,coefficients,1,0.0d0, &
         & gamma_guess,1)
 !
@@ -325,24 +378,114 @@ subroutine allocate_extrapolator(extrapolator,nbas,nocc,nd,error)
 !
 end subroutine allocate_extrapolator
 
-subroutine qtr_fitting(descriptors,nd,q,target_descriptor,eps,coefficients, &
-        & error)
+subroutine tr_fitting(descriptors,nd,q,target_descriptor,eps, &
+        & coefficients,last,error)
     implicit none
-    integer, intent(in) :: nd, q
+    integer, intent(in) :: nd, q, last
     real(dp), intent(in) :: descriptors(nd, q), target_descriptor(nd), &
         & eps
     real(dp), intent(out) :: coefficients(q)
     integer, intent(out) :: error
-end subroutine qtr_fitting
+!
+    real(dp), allocatable :: tr_descriptors(:,:), tr_target(:), &
+        & tr_coefficients(:)
+    integer :: info, i, j, jp, jm, ntr, first
+!
+    if (mod(q,2).eq.0) then
+        ntr = q/2
+    else
+        ntr = (q-1)/2
+    end if
+!
+    first = mod(last,q) + 1
+!
+    allocate(tr_descriptors(nd,ntr),tr_target(nd), &
+        & tr_coefficients(ntr),stat=info)
+    if (info.ne.0) then
+        error = 1
+        return
+    end if
+!
+    do i = 1, ntr
+        jp = mod(last+i,q) + 1
+        jm = mod(last-i+q,q) + 1
+        tr_descriptors(:,i) = descriptors(:,jp) + descriptors(:,jm)
+    end do
+!
+    tr_target = target_descriptor + descriptors(:,first)
+!
+!   Call the normal least square fitting using the time reversible
+!   quantities.
+!
+    call ls_fitting(tr_descriptors,nd,ntr,tr_target,eps, &
+        & tr_coefficients,error)
+!
+!   Put back the coefficients where they should be.
+!
+    coefficients = 0.0d0
+    do i = 1, ntr
+        jp = mod(last+i,q) + 1
+        jm = mod(last-i+q,q) + 1
+        coefficients(jp) = coefficients(jp) + tr_coefficients(i)
+        coefficients(jm) = coefficients(jm) + tr_coefficients(i)
+    end do
+    coefficients(first) = -1.0d0
+!
+    deallocate(tr_descriptors,tr_target,tr_coefficients,stat=info)
+    if (info.ne.0) then
+        error = 1
+        return
+    end if
+!
+end subroutine tr_fitting
 
 subroutine diff_fitting(descriptors,nd,q,target_descriptor,eps, &
-        & coefficients,error)
+        & coefficients,last,error)
     implicit none
-    integer, intent(in) :: nd, q
+    integer, intent(in) :: nd, q, last
     real(dp), intent(in) :: descriptors(nd, q), target_descriptor(nd), &
         & eps
     real(dp), intent(out) :: coefficients(q)
     integer, intent(out) :: error
+!
+    real(dp), allocatable :: diff_descriptors(:,:), diff_target(:), &
+        & diff_coefficients(:)
+    integer :: info, i, j
+!
+    allocate(diff_descriptors(nd,q-1),diff_target(nd), &
+        & diff_coefficients(q-1),stat=info)
+    if (info.ne.0) then
+        error = 1
+        return
+    end if
+!
+!   Compute the difference between the descriptor and the reference.
+!
+    do i = 1, q - 1
+        j = mod(i+last-1,q) + 1
+        diff_descriptors(:,i) = descriptors(:,j) - descriptors(:,last)
+    end do
+    diff_target = target_descriptor - descriptors(:,last)
+!
+!   Call the normal least square fitting using the diff quantities.
+!
+    call ls_fitting(diff_descriptors,nd,q-1, &
+        & diff_target,eps,diff_coefficients,error)
+!
+!   Put back the coefficients where they should be.
+!
+    do i = 1, q - 1
+        j = mod(i+last-1,q) + 1
+        coefficients(j) = diff_coefficients(i)
+    end do
+    coefficients(last) = 1.0d0 - sum(diff_coefficients)
+!
+    deallocate(diff_descriptors,diff_target,diff_coefficients,stat=info)
+    if (info.ne.0) then
+        error = 1
+        return
+    end if
+!
 end subroutine diff_fitting
 
 subroutine ls_fitting(descriptors,nd,q,target_descriptor,eps, &
