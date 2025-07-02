@@ -10,19 +10,20 @@ type extrapolator_type
     real(dp), allocatable :: gammas_hor(:,:,:)
     real(dp), allocatable :: descriptors(:,:)
     real(dp), allocatable :: c0(:,:)
+    real(dp), allocatable :: dxs(:,:,:)
     integer :: q
-    integer :: nocc
-    integer :: nbas
     integer :: n
+    integer :: nbas
+    integer :: nocc
+    integer :: last
     integer :: fitting
-    logical :: initialized
     logical :: tangent_set
     real(dp) :: eps
 end type extrapolator_type
 
 contains
 
-subroutine init_extrapolator(extrapolator,q,fitting,eps,error)
+subroutine init_extrapolator(extrapolator,q,nbas,nocc,fitting,eps,error)
 !
 !   Initialize the extrapolator with the input arguments.
 !
@@ -34,10 +35,9 @@ subroutine init_extrapolator(extrapolator,q,fitting,eps,error)
 !       eps:       Regularization.
 !
     implicit none
-    integer, intent(in) :: q
+    integer, intent(in) :: q, nbas, nocc, fitting
     real(dp), intent(in) :: eps
     type(extrapolator_type), intent(out) :: extrapolator
-    integer, intent(in) :: fitting
     integer, intent(out) :: error
 !
     error = 0
@@ -62,15 +62,46 @@ subroutine init_extrapolator(extrapolator,q,fitting,eps,error)
     extrapolator % fitting = fitting
     extrapolator % q = q
     extrapolator % n = 0
+    extrapolator % nbas = nbas
+    extrapolator % nocc = nocc
     extrapolator % eps = eps
-    extrapolator % initialized = .false.
     extrapolator % tangent_set = .false.
 !
 end subroutine init_extrapolator
 
+subroutine load_descriptor(extrapolator,descriptor,nd,error)
+!
+!   Given a new descriptor, update the extrapolator. Note: this
+!   subroutine tells the extrapolator that a new geometry is being
+!   considered and advances the internal counter.
+!
+    type(extrapolator_type), intent(inout) :: extrapolator
+    integer, intent(in) :: nd
+    real(dp), intent(in) :: descriptor(nd)
+    integer, intent(out) :: error
+!
+!   Check if the descriptor buffer is allocated.
+!
+    call memory(extrapolator,0,0,nd,0,error)
+    if (error.ne.0) return
+!
+!   Advance the internal counter.
+!
+    extrapolator%n = extrapolator%n + 1
+!
+!   Set the pointer to the new position in the buffers.
+!
+    extrapolator%last = mod(extrapolator%n-1,extrapolator%q)+1
+!
+!   Add the new descriptor to the cyclic buffer.
+!
+    extrapolator%descriptors(:,extrapolator%last) = descriptor
+!
+end subroutine load_descriptor
+
 subroutine guess_c(extrapolator,target_descriptor,nd,c,nbas,nocc,error)
 !
-!   Given a new descriptor, get a guess.
+!   Given a new descriptor, get a guess for the coefficient matrix.
 !
     implicit none
     type(extrapolator_type), intent(inout) :: extrapolator
@@ -79,62 +110,29 @@ subroutine guess_c(extrapolator,target_descriptor,nd,c,nbas,nocc,error)
     real(dp), intent(out) :: c(nbas,nocc)
     integer, intent(out) :: error
 !
-    real(dp), allocatable :: coefficients(:), gamma_guess(:,:)
-    integer :: info, q, last
+    real(dp), allocatable :: gamma_guess(:,:)
+    integer :: info
 !
     error = 0
 !
-    allocate(coefficients(extrapolator%q),gamma_guess(nbas,nocc), &
-        & stat=info)
+    allocate(gamma_guess(nbas,nocc),stat=info)
     if (info.ne.0) then
         error = 1
         return
     end if
 !
-!   Given the new descriptor, find the linear combination coefficients.
+!   Perform the extrapolation.
 !
-!   1) Set up the variables. The last added step is important for
-!   fitting schemes that use the order of the data (diff, qtr).
-!
-    q = min(extrapolator%n,extrapolator%q)
-    if (q.lt.2) then
-        error = 42
-        return
-    end if
-    last = mod(extrapolator%n-1,extrapolator%q) + 1
-!
-!   2) Actual fitting.
-!
-    if (extrapolator%fitting.eq.0) then
-        call ls_fitting(extrapolator%descriptors,nd,q, &
-            & target_descriptor,extrapolator%eps,coefficients,&
-            & error)
-    else if (extrapolator%fitting.eq.1) then
-        call diff_fitting(extrapolator%descriptors,nd,q, &
-            & target_descriptor,extrapolator%eps,coefficients,&
-            & last,error)
-    else if (extrapolator%fitting.eq.2) then
-        call tr_fitting(extrapolator%descriptors,nd,q, &
-            & target_descriptor,extrapolator%eps,coefficients,&
-            & last,error)
-    else
-        error = 43
-        return
-    end if
+    call extrapolate(extrapolator,target_descriptor,nd, &
+        & extrapolator%gammas_hor,nbas,nocc,gamma_guess,error)
     if (error.ne.0) return
-!
-!   Construct the linear combinations of previous tangent vectors.
-!
-    call dgemv("n",nbas*nocc,q,1.0d0, &
-        & extrapolator%gammas_hor,nbas*nocc,coefficients,1,0.0d0, &
-        & gamma_guess,1)
 !
 !   Map the guess tangent vector back to the manifold.
 !
     call grassmann_exp(extrapolator%c0,gamma_guess,c,nbas,nocc,error)
     if (error.ne.0) return
 !
-    deallocate(coefficients,gamma_guess,stat=info)
+    deallocate(gamma_guess,stat=info)
     if (info.ne.0) then
         error = 2
         return
@@ -142,27 +140,29 @@ subroutine guess_c(extrapolator,target_descriptor,nd,c,nbas,nocc,error)
 !
 end subroutine guess_c
 
-subroutine load_c(extrapolator,descriptor,nd,c,nbas,nocc,error)
+subroutine load_c(extrapolator,c,nbas,nocc,error)
 !
-!   Given the result of a calculation, update the extrapolator.
+!   Given the result of a calculation - coefficient matrix (c) - update
+!   the extrapolator. Note: load_descriptor must be called beforehand
+!   to set the corresponding descriptor.
 !
     type(extrapolator_type), intent(inout) :: extrapolator
-    integer, intent(in) :: nd, nbas, nocc
-    real(dp), intent(in) :: c(nbas,nocc), descriptor(nd)
+    integer, intent(in) :: nbas, nocc
+    real(dp), intent(in) :: c(nbas,nocc)
     integer, intent(out) :: error
 !
     real(dp), allocatable :: gamma_hor(:,:)
     integer :: info
 !
     error = 0
-    extrapolator%n = extrapolator%n + 1
 !
-    if (.not.extrapolator%initialized) then
-        call allocate_extrapolator(extrapolator,nbas,nocc,nd,error)
-        if (error.ne.0) return
+    if (.not.(extrapolator%n.gt.0)) then
+        error = 1
+        return
     end if
-    extrapolator%descriptors(:,mod(extrapolator%n-1,extrapolator%q)+1) &
-        & = descriptor(:)
+!
+    call memory(extrapolator,nbas,nocc,0,1,error)
+    if (error.ne.0) return
 !
     allocate(gamma_hor(nbas,nocc),stat=info)
     if (info.ne.0) then
@@ -178,8 +178,7 @@ subroutine load_c(extrapolator,descriptor,nd,c,nbas,nocc,error)
         call grassmann_log(extrapolator%c0,c,gamma_hor,nbas,nocc,error)
         if (error.ne.0) return
     end if
-    extrapolator%gammas_hor(:,:, &
-        & mod(extrapolator%n-1,extrapolator%q)+1) = gamma_hor(:,:)
+    extrapolator%gammas_hor(:,:,extrapolator%last) = gamma_hor
 !
     deallocate(gamma_hor,stat=info)
     if (info.ne.0) then
@@ -188,6 +187,90 @@ subroutine load_c(extrapolator,descriptor,nd,c,nbas,nocc,error)
     end if
 !
 end subroutine load_c
+
+subroutine load_xy(extrapolator,c,nbas,nocc,xy,error)
+!
+!   Given the result of a calculation - coefficient matrix (c) and
+!   response density (dx) - update the extrapolator.
+!
+    type(extrapolator_type), intent(inout) :: extrapolator
+    integer, intent(in) :: nbas, nocc
+    real(dp), intent(in) :: c(nbas,nbas), xy((nbas-nocc)*nocc*2)
+    integer, intent(out) :: error
+!
+    real(dp), allocatable :: dx(:,:), tmp(:,:)
+    integer :: i, a, info
+    real(dp) :: dev
+!
+    error = 0
+!
+    if (.not.(extrapolator%n.gt.0)) then
+        error = 1
+        return
+    end if
+!
+    allocate(dx(nbas,nbas),tmp(nbas,nbas),stat=info)
+    if (info.ne.0) then
+        error = 1
+        return
+    end if
+!
+!   Check if the coefficient and response density buffers are allocated.
+!
+    call memory(extrapolator,nbas,nocc,0,2,error)
+    if (error.ne.0) return
+!
+!   Construct the square response density in mo.
+!
+    dx = 0.0d0
+    do i = 1, nocc
+        do a = 1, nbas-nocc
+            dx(i,a+nocc) = xy(i + (a-1)*(nocc))
+            dx(a+nocc,i) = xy(nocc*(nbas-nocc) + i + (a-1)*(nocc))
+        end do
+    end do
+!
+!   Tests for now
+!
+    call tangent_deviation(dx,c,nbas,nocc,dev,error)
+    if (error.ne.0) return
+    write(6,*) "dev", dev
+!
+!   Add the new quantities to the buffers.
+!
+    extrapolator%dxs(:,:,extrapolator%last) = dx
+    extrapolator%cs(:,:,extrapolator%last) = c
+!
+    deallocate(dx,tmp,stat=info)
+    if (info.ne.0) then
+        error = 1
+        return
+    end if
+!
+end subroutine load_xy
+
+subroutine guess_xy(extrapolator,target_descriptor,nd,c,nbas,nocc,dx,error)
+!
+!   Given a new descriptor, get a guess for the coefficient matrix.
+!
+    implicit none
+    type(extrapolator_type), intent(inout) :: extrapolator
+    integer, intent(in) :: nd, nbas, nocc
+    real(dp), intent(in) :: target_descriptor(nd)
+    real(dp), intent(in) :: c(nbas,nocc)
+    real(dp), intent(out) :: dx(nbas,nbas)
+    integer, intent(out) :: error
+!
+    real(dp), allocatable :: dx_guess(:,:)
+    integer :: info
+!
+    error = 0
+!
+    call extrapolate(extrapolator,target_descriptor,nd, &
+        & extrapolator%dxs,nbas,nocc,dx,error)
+    if (error.ne.0) return
+!
+end subroutine guess_xy
 
 subroutine free_extrapolator(extrapolator,error)
 !
@@ -346,37 +429,135 @@ end subroutine get_sqrt_overlap
 
 ! Internal functions
 
-subroutine allocate_extrapolator(extrapolator,nbas,nocc,nd,error)
+subroutine extrapolate(extrapolator,target_descriptor,nd,vectors,m,n, &
+        & guess_vector,error)
+    implicit none
+    type(extrapolator_type), intent(in) :: extrapolator
+    integer, intent(in) :: nd, m, n
+    real(dp), intent(in) :: target_descriptor(nd), &
+        & vectors(m,n,extrapolator%q)
+    real(dp), intent(out) :: guess_vector(m,n)
+    integer, intent(out) :: error
 !
-!   Allocate the buffers and maps used by the extrapolator.
+    real(dp), allocatable :: coefficients(:)
+    integer :: info, q
+!
+    error = 0
+!
+!   Given the new descriptor, find the linear combination coefficients.
+!
+!   1) Set up the variables.
+!
+    q = min(extrapolator%n,extrapolator%q)
+    if (q.lt.2) then
+        error = 42
+        return
+    end if
+!
+    allocate(coefficients(q),stat=info)
+    if (info.ne.0) then
+        error = 1
+        return
+    end if
+!
+!   2) Actual fitting.
+!
+    if (extrapolator%fitting.eq.0) then
+        call ls_fitting(extrapolator%descriptors,nd,q, &
+            & target_descriptor,extrapolator%eps,coefficients,&
+            & error)
+    else if (extrapolator%fitting.eq.1) then
+        call diff_fitting(extrapolator%descriptors,nd,q, &
+            & target_descriptor,extrapolator%eps,coefficients,&
+            & extrapolator%last,error)
+    else if (extrapolator%fitting.eq.2) then
+        call tr_fitting(extrapolator%descriptors,nd,q, &
+            & target_descriptor,extrapolator%eps,coefficients,&
+            & extrapolator%last,error)
+    else
+        error = 43
+        return
+    end if
+    if (error.ne.0) return
+!
+!   Construct the linear combinations of previous tangent vectors.
+!
+    call dgemv("n",m*n,q,1.0d0,vectors,m*n,coefficients,1,0.0d0, &
+        & guess_vector,1)
+!
+    deallocate(coefficients,stat=info)
+    if (info.ne.0) then
+        error = 2
+        return
+    end if
+!
+end subroutine extrapolate
+
+subroutine memory(extrapolator,nbas,nocc,nd,mode,error)
+!
+!   Check if the memory is allocated and if not, allocate it.
+!   mode: kind of extrapolation:
+!            0: descriptors
+!            1: coefficients
+!            2: perturbed density
 !
     implicit none
     type(extrapolator_type), intent(inout) :: extrapolator
     integer, intent(in) :: nbas, nocc, nd
     integer, intent(out) :: error
+    integer, intent(in) :: mode
 !
     integer :: info
 !
     error = 0
 !
-    extrapolator%initialized = .true.
+!   Check if the mode is supported.
 !
-    allocate(extrapolator%descriptors(nd,extrapolator%q),stat=info)
-    if (info.ne.0) then
-        error = 14
+    if ((mode.lt.0).or.(mode.gt.2)) then
+        error = 1
         return
     end if
 !
-!   Extrapolation of tangent vectors (horizontal lifts).
+!   Allocate the descriptors.
 !
-    allocate(extrapolator%gammas_hor(nbas,nocc,extrapolator%q), &
-        & extrapolator%c0(nbas,nocc),stat=info)
-    if (info.ne.0) then
-        error = 15
-        return
+    if (mode.eq.0) then
+        if (.not.allocated(extrapolator%descriptors)) then
+            allocate(extrapolator%descriptors(nd,extrapolator%q), &
+                & stat=info)
+            if (info.ne.0) then
+                error = 1
+                return
+            end if
+        end if
     end if
 !
-end subroutine allocate_extrapolator
+!   Allocate the tangent vectors and the reference coefficient matrix.
+!
+    if (mode.eq.1) then
+        if (.not.allocated(extrapolator%gammas_hor)) then
+            allocate(extrapolator%gammas_hor(nbas,nocc, &
+                & extrapolator%q),extrapolator%c0(nbas,nocc),stat=info)
+            if (info.ne.0) then
+                error = 1
+                return
+            end if
+        end if
+    end if
+!
+!   Allocate the coefficients and the response densities.
+!
+    if (mode.eq.2) then
+        if (.not.allocated(extrapolator%cs)) then
+            allocate(extrapolator%cs(nbas,nbas,extrapolator%q), &
+                & extrapolator%dxs(nbas,nbas,extrapolator%q),stat=info)
+            if (info.ne.0) then
+                error = 15
+                return
+            end if
+        end if
+    end if
+!
+end subroutine memory
 
 subroutine tr_fitting(descriptors,nd,q,target_descriptor,eps, &
         & coefficients,last,error)
@@ -389,7 +570,7 @@ subroutine tr_fitting(descriptors,nd,q,target_descriptor,eps, &
 !
     real(dp), allocatable :: tr_descriptors(:,:), tr_target(:), &
         & tr_coefficients(:)
-    integer :: info, i, j, jp, jm, ntr, first
+    integer :: info, i, jp, jm, ntr, first
 !
     if (mod(q,2).eq.0) then
         ntr = q/2
@@ -884,7 +1065,7 @@ subroutine horlift_to_tan(dx,g,c,nbas,nocc,error)
     integer, intent(out) :: error
 !
     real(dp), allocatable :: b(:,:), tmp(:,:)
-    integer :: info, nvir, i
+    integer :: info, nvir
 !
     nvir = nbas - nocc
 !
@@ -1005,7 +1186,7 @@ subroutine tangent_deviation(dx,c,nbas,nocc,dev,error)
     integer, intent(out) :: error
 !
     real(dp), allocatable :: g(:,:), tmp(:,:), dx_test(:,:)
-    integer :: info, j
+    integer :: info
     real(dp) :: dev, dlange, xx(1) = 0.0d0
 !
     error = 0

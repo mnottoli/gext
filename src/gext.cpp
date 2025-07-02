@@ -6,9 +6,11 @@ extern "C" {
     void* data;
   };
 
-  void c_init_extrapolator(extrapolator_type* e, int q, int fitting, double eps, int* error);
+  void c_init_extrapolator(extrapolator_type* e, int q, int nbas, int nocc, int fitting, double eps, int* error);
   void c_guess_c(extrapolator_type* e, const double* descriptor, int nd, double* c, int nbas, int nocc, int* error);
-  void c_load_c(extrapolator_type* e, const double* descriptor, int nd, const double* c, int nbas, int nocc, int* error);
+  void c_load_c(extrapolator_type* e, const double* c, int nbas, int nocc, int* error);
+  void c_load_xy(extrapolator_type* e, const double* c, int nbas, int nocc, const double* xy, int* error);
+  void c_load_descriptor(extrapolator_type* e, const double* descriptor, int nd, int* error);
   void c_free_extrapolator(extrapolator_type* e, int* error);
 };
 
@@ -18,9 +20,11 @@ using array_f_t = py::array_t<double, py::array::f_style | py::array::forcecast>
 
 class Extrapolator {
 public:
-  Extrapolator(int q, int fitting, double eps) {
+  Extrapolator(int q, int nbas, int nocc, int fitting, double eps) {
     int err;
-    c_init_extrapolator(&e, q, fitting, eps, &err);
+    this->nbas = nbas;
+    this->nocc = nocc;
+    c_init_extrapolator(&e, q, nbas, nocc, fitting, eps, &err);
     if (err != 0) throw std::runtime_error("Initialization failed with code " + std::to_string(err));
   }
 
@@ -37,13 +41,24 @@ public:
     return c;
   }
 
-  void load_c(array_f_t descriptor, array_f_t c) {
+  void load_descriptor(array_f_t descriptor) {
     int err;
-    this->nbas = c.shape(0);
-    this->nocc = c.shape(1);
-    c_load_c(&e, descriptor.data(), descriptor.shape(0), c.data(), c.shape(0), c.shape(1), &err);
+    c_load_descriptor(&e, descriptor.data(), descriptor.shape(0), &err);
     if (err != 0) throw std::runtime_error("Data loading failed with code " + std::to_string(err));
   }
+
+  void load_c(array_f_t c) {
+    int err;
+    c_load_c(&e, c.data(), c.shape(0), c.shape(1), &err);
+    if (err != 0) throw std::runtime_error("Data loading failed with code " + std::to_string(err));
+  }
+
+  void load_xy(array_f_t c, array_f_t xy) {
+    int err;
+    c_load_xy(&e, c.data(), c.shape(0), this->nocc, xy.data(), &err);
+    if (err != 0) throw std::runtime_error("Data loading failed with code " + std::to_string(err));
+  }
+
 
 private:
   extrapolator_type e;
@@ -52,7 +67,9 @@ private:
 
 PYBIND11_MODULE(gext, m) {
   py::class_<Extrapolator>(m, "Extrapolator")
-    .def(py::init<int, int, double>(), py::arg("q"), py::arg("fitting"), py::arg("eps"))
+    .def(py::init<int, int, int, int, double>(), py::arg("q"), py::arg("nbas"), py::arg("nocc"), py::arg("fitting"), py::arg("eps"))
     .def("guess_c", &Extrapolator::guess_c)
-    .def("load_c", &Extrapolator::load_c);
+    .def("load_c", &Extrapolator::load_c)
+    .def("load_xy", &Extrapolator::load_xy)
+    .def("load_descriptor", &Extrapolator::load_descriptor);
 }
