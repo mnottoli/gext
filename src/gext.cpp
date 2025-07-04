@@ -10,6 +10,8 @@ extern "C" {
   void c_guess_c(extrapolator_type* e, const double* descriptor, int nd, double* c, int nbas, int nocc, int* error);
   void c_load_c(extrapolator_type* e, const double* c, int nbas, int nocc, int* error);
   void c_load_xy(extrapolator_type* e, const double* c, int nbas, int nocc, const double* xy, int* error);
+  void c_guess_xy(extrapolator_type* e, const double* descriptor, int nd, const double* c, int nbas, int nocc, double* xy, int* error);
+  void c_load_descriptor(extrapolator_type* e, const double* descriptor, int nd, int* error);
   void c_load_descriptor(extrapolator_type* e, const double* descriptor, int nd, int* error);
   void c_free_extrapolator(extrapolator_type* e, int* error);
 };
@@ -59,6 +61,13 @@ public:
     if (err != 0) throw std::runtime_error("Data loading failed with code " + std::to_string(err));
   }
 
+  array_f_t guess_xy(array_f_t descriptor, array_f_t c) {
+    array_f_t xy({(nbas-nocc)*nocc*2});
+    int err;
+    c_guess_xy(&e, descriptor.data(), descriptor.shape(0), c.data(), c.shape(0), this->nocc, xy.mutable_data(), &err);
+    return xy;
+  }
+
 
 private:
   extrapolator_type e;
@@ -71,5 +80,6 @@ PYBIND11_MODULE(gext, m) {
     .def("guess_c", &Extrapolator::guess_c)
     .def("load_c", &Extrapolator::load_c)
     .def("load_xy", &Extrapolator::load_xy)
+    .def("guess_xy", &Extrapolator::guess_xy)
     .def("load_descriptor", &Extrapolator::load_descriptor);
 }

@@ -230,7 +230,13 @@ subroutine load_xy(extrapolator,c,nbas,nocc,xy,error)
         end do
     end do
 !
-!   Tests for now
+!   Convert it to oao.
+!
+    call to_oao(c,dx,tmp,nbas,error)
+    if (error.ne.0) return
+    dx = tmp
+!
+!   Tests for now.
 !
     call tangent_deviation(dx,c,nbas,nocc,dev,error)
     if (error.ne.0) return
@@ -249,7 +255,7 @@ subroutine load_xy(extrapolator,c,nbas,nocc,xy,error)
 !
 end subroutine load_xy
 
-subroutine guess_xy(extrapolator,target_descriptor,nd,c,nbas,nocc,dx,error)
+subroutine guess_xy(extrapolator,target_descriptor,nd,c,nbas,nocc,xy,error)
 !
 !   Given a new descriptor, get a guess for the coefficient matrix.
 !
@@ -258,17 +264,52 @@ subroutine guess_xy(extrapolator,target_descriptor,nd,c,nbas,nocc,dx,error)
     integer, intent(in) :: nd, nbas, nocc
     real(dp), intent(in) :: target_descriptor(nd)
     real(dp), intent(in) :: c(nbas,nocc)
-    real(dp), intent(out) :: dx(nbas,nbas)
+    real(dp), intent(out) :: xy((nbas-nocc)*nocc*2)
     integer, intent(out) :: error
 !
-    real(dp), allocatable :: dx_guess(:,:)
-    integer :: info
+    real(dp), allocatable :: dx_guess(:,:), tmp(:,:)
+    integer :: info, i, a
+    real(dp) :: dev
 !
     error = 0
 !
+    allocate(dx_guess(nbas,nbas),tmp(nbas,nbas),stat=info)
+    if (info.ne.0) then
+        error = 1
+        return
+    end if
+!
+!   Extrapolate.
+!
     call extrapolate(extrapolator,target_descriptor,nd, &
-        & extrapolator%dxs,nbas,nocc,dx,error)
+        & extrapolator%dxs,nbas,nocc,dx_guess,error)
     if (error.ne.0) return
+    call save_matrix(dx_guess,nbas,nbas,"dx_guess",extrapolator%n)
+!
+    call tangent_deviation(dx_guess,c,nbas,nocc,dev,error)
+    if (error.ne.0) return
+    write(6,*) "dev_guess", dev
+!
+!   Convert to MO.
+!
+    call to_mo(c,dx_guess,tmp,nbas,error)
+    if (error.ne.0) return
+    dx_guess = tmp
+!
+!   Put back into the v = (vec(X) vec(Y))
+!
+    do i = 1, nocc
+        do a = 1, nbas-nocc
+            xy(i + (a-1)*(nocc)) = dx_guess(i,a+nocc)
+            xy(nocc*(nbas-nocc) + i + (a-1)*(nocc)) = dx_guess(a+nocc,i)
+        end do
+    end do
+!
+    deallocate(dx_guess,tmp,stat=info)
+    if (info.ne.0) then
+        error = 1
+        return
+    end if
 !
 end subroutine guess_xy
 
@@ -428,6 +469,62 @@ subroutine get_sqrt_overlap(ovlp,sqrt_ovlp,nbas,error)
 end subroutine get_sqrt_overlap
 
 ! Internal functions
+
+subroutine to_oao(c,d_mo,d_oao,nbas,error)
+    implicit none
+    integer, intent(in) :: nbas
+    real(dp), intent(in) :: c(nbas,nbas), d_mo(nbas,nbas)
+    real(dp), intent(out) :: d_oao(nbas,nbas)
+    integer, intent(out) :: error
+!
+    real(dp), allocatable :: tmp(:,:)
+    integer :: info
+!
+    allocate(tmp(nbas,nbas),stat=info)
+    if (info.ne.0) then
+        error = 1
+        return
+    end if
+!
+    call dgemm("n","t",nbas,nbas,nbas,1.0d0,d_mo,nbas,c,nbas,0.0d0, &
+        & tmp,nbas)
+    call dgemm("n","n",nbas,nbas,nbas,1.0d0,c,nbas,tmp,nbas,0.0d0, &
+        & d_oao,nbas)
+!
+    deallocate(tmp,stat=info)
+    if (info.ne.0) then
+        error = 1
+        return
+    end if
+end subroutine to_oao
+
+subroutine to_mo(c,d_oao,d_mo,nbas,error)
+    implicit none
+    integer, intent(in) :: nbas
+    real(dp), intent(in) :: c(nbas,nbas), d_oao(nbas,nbas)
+    real(dp), intent(out) :: d_mo(nbas,nbas)
+    integer, intent(out) :: error
+!
+    real(dp), allocatable :: tmp(:,:)
+    integer :: info
+!
+    allocate(tmp(nbas,nbas),stat=info)
+    if (info.ne.0) then
+        error = 1
+        return
+    end if
+!
+    call dgemm("n","n",nbas,nbas,nbas,1.0d0,d_oao,nbas,c,nbas,0.0d0, &
+        & tmp,nbas)
+    call dgemm("t","n",nbas,nbas,nbas,1.0d0,c,nbas,tmp,nbas,0.0d0, &
+        & d_mo,nbas)
+!
+    deallocate(tmp,stat=info)
+    if (info.ne.0) then
+        error = 1
+        return
+    end if
+end subroutine to_mo
 
 subroutine extrapolate(extrapolator,target_descriptor,nd,vectors,m,n, &
         & guess_vector,error)
@@ -1232,5 +1329,23 @@ subroutine tangent_deviation(dx,c,nbas,nocc,dev,error)
         return
     end if
 end subroutine test_mappings
+
+subroutine save_matrix(a,m,n,basename,frame)
+    implicit none
+    integer, intent(in) :: m, n, frame
+    real*8, intent(in) :: a(m,n)
+    character(len=*), intent(in) :: basename
+    integer :: i, j
+    character(len=256) :: path
+    write(path, '(A, I0.6, A)') trim(basename), frame, '.dat'
+    open(100,file=trim(path),form="formatted")
+    do i = 1, m
+        do j = 1, n
+            write(100,'(F20.10)',advance="no") a(i,j)
+        end do
+        write(100,*)
+    end do
+    close(100)
+end subroutine save_matrix
 
 end module gext

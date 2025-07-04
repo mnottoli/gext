@@ -1,7 +1,8 @@
 module gext_c_interface
 use, intrinsic :: iso_c_binding
 use gext, only : extrapolator_type, init_extrapolator, &
-    & free_extrapolator, load_descriptor, guess_c, load_c, dp, load_xy
+    & free_extrapolator, load_descriptor, guess_c, load_c, dp, &
+    & load_xy, guess_xy
 implicit none
 
 contains
@@ -76,6 +77,20 @@ subroutine c_load_xy(c_extrapolator, c, nbas, nocc, xy, error) bind(C)
     call c_f_pointer(c_extrapolator, extrapolator)
     call load_xy(extrapolator, c, nbas, nocc, xy, error)
 end subroutine c_load_xy
+
+subroutine c_guess_xy(c_extrapolator, descriptor, nd, c, nbas, nocc, xy, error) bind(C)
+    implicit none
+    type(c_ptr), intent(inout) :: c_extrapolator
+    integer(c_int), value, intent(in) :: nd, nbas, nocc
+    real(c_double), intent(in) :: descriptor(nd), c(nbas,nbas)
+    real(c_double), intent(out) :: xy((nbas-nocc)*nocc*2)
+    integer(c_int), intent(out) :: error
+
+    type(extrapolator_type), pointer :: extrapolator
+
+    call c_f_pointer(c_extrapolator, extrapolator)
+    call guess_xy(extrapolator, descriptor, nd, c, nbas, nocc, xy, error)
+end subroutine c_guess_xy
 
 subroutine c_free_extrapolator(c_extrapolator, error) bind(C)
     implicit none
