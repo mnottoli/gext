@@ -18,8 +18,9 @@ type extrapolator_type
     integer :: last
     integer :: fitting
     logical :: tangent_set
-    logical :: parallel_transport
     real(dp) :: eps
+    logical :: parallel_transport
+    logical :: retract_h2n
 end type extrapolator_type
 
 contains
@@ -68,6 +69,7 @@ subroutine init_extrapolator(extrapolator,q,nbas,nocc,fitting,eps,error)
     extrapolator % eps = eps
     extrapolator % tangent_set = .false.
     extrapolator % parallel_transport = .true.
+    extrapolator % retract_h2n = .true.
 !
 end subroutine init_extrapolator
 
@@ -275,7 +277,8 @@ subroutine guess_xy(extrapolator,target_descriptor,nd,c,nbas,nocc,xy,error)
     real(dp), intent(out) :: xy((nbas-nocc)*nocc*2)
     integer, intent(out) :: error
 !
-    real(dp), allocatable :: dx_guess(:,:), tmp(:,:), coefficients(:)
+    real(dp), allocatable :: dx_guess(:,:), tmp(:,:), coefficients(:), &
+        & tmp_xy(:)
     integer :: info, i, a, q
     real(dp) :: dev
 !
@@ -326,6 +329,27 @@ subroutine guess_xy(extrapolator,target_descriptor,nd,c,nbas,nocc,xy,error)
             xy(nocc*(nbas-nocc) + i + (a-1)*(nocc)) = dx_guess(a+nocc,i)
         end do
     end do
+!
+!   If required, retract to the hyperboloid X^2 + Y^2 = 1.
+!
+    xy = xy*sqrt(2.0d0)
+    if (extrapolator%retract_h2n) then
+        allocate(tmp_xy(nocc*(nbas-nocc)*2),stat=info)
+        if (info.ne.0) then
+            error = 1
+            return
+        end if
+        call retraction_h2n(xy,nocc*(nbas-nocc),tmp_xy)
+        xy = tmp_xy
+        deallocate(tmp_xy,stat=info)
+        if (info.ne.0) then
+            error = 1
+            return
+        end if
+    end if
+    call deviation_h2n(xy,nocc*(nbas-nocc),dev)
+    write(6,*) "H^2n deviation:", dev
+    xy = xy/sqrt(2.0d0)
 !
     deallocate(dx_guess,tmp,stat=info)
     if (info.ne.0) then
@@ -1345,5 +1369,347 @@ subroutine save_matrix(a,m,n,basename,frame)
     end do
     close(100)
 end subroutine save_matrix
+
+subroutine deviation_h2n(v,n,dev)
+!
+!   Given a vector v in R^2n, compute the deviation from the hyperboloid
+!
+!     |<y, Λy> - 1|,
+!
+!   with
+!
+!     Λ := (I_n 0  )
+!          (0  -I_n).
+!
+    implicit none
+    integer, intent(in) :: n
+    real*8, intent(in) :: v(2*n)
+    real*8, intent(out) :: dev
+    real*8 :: a, b
+!
+    a = dot_product(v(1:n),v(1:n))
+    b = dot_product(v(n+1:2*n),v(n+1:2*n))
+!
+    dev = abs(a - b - 1.0d0)
+!
+end subroutine deviation_h2n
+
+subroutine retraction_h2n(v_tilde,n,v)
+!
+!   Given a vector v_tilde in the ambient space R^2n, solve analytically
+!   the problem
+!
+!     v = argmin_y ||y - v_tilde||^2,
+!
+!   with y belonging to the hyperboloid
+!
+!     H^2n := {y \in R^2n | <y, Λy> = 1},
+!
+!   with
+!
+!     Λ := (I_n 0  )
+!          (0  -I_n).
+!
+    implicit none
+    integer, intent(in) :: n
+    real*8, intent(in) :: v_tilde(2*n)
+    real*8, intent(out) :: v(2*n)
+    logical :: found_sol = .false.
+    real*8 :: distances(4), min_distance, dev
+    complex*16 :: a, b, roots(4)
+    integer :: i, j
+    real*8, parameter :: small = 1e-10
+    real*8 :: root
+!
+!   Solve analytically the quartic equation
+!
+!     ||x_1||^2/(1-l)^2 - ||x_2||^2/(1+l)^2 = 1.
+!
+    a = dot_product(v_tilde(1:n), v_tilde(1:n))
+    b = dot_product(v_tilde(n+1:2*n), v_tilde(n+1:2*n))
+    call get_roots(a, b, roots)
+!
+!   Check if the solutions are acceptable.
+!
+    do i = 1, 4
+        if ((abs(aimag(roots(i))).gt.small) .or. &
+            & ((abs(real(roots(i))-1.0d0).le.small).or. &
+            & (abs(real(roots(i))+1.0d0).le.small))) then
+            distances(i) = 1.0d15
+            cycle
+        end if
+        root = real(roots(i))
+        dev = abs(a/((1.0d0 - root)**2) - b/((1.0d0 + root)**2) - 1.0d0)
+        if (dev.lt.small) then
+            v(1:n) = v_tilde(1:n)/(1.0d0 - root)
+            v(n+1:2*n) = v_tilde(n+1:2*n)/(1.0d0 + root)
+            distances(i) = dot_product(v, v) &
+                & + dot_product(v_tilde, v_tilde) &
+                & - 2.0d0*dot_product(v, v_tilde)
+            found_sol = .true.
+        else
+            distances(i) = 1.0d15
+        end if
+    end do
+    if (.not.found_sol) then
+        write(6,*) "No valid solution found, skipping retraction"
+        v(:) = v_tilde(:)
+        return
+    end if
+!
+!   Find the acceptable solution with the closest distance.
+!
+    j = 1
+    min_distance = 1.0d12
+    do i = 1, 4
+        if (distances(i) < min_distance) then
+            j = i
+            min_distance = distances(i)
+        end if
+    end do
+!
+!   Assemble the solution v.
+!
+    v(1:n) = v_tilde(1:n)/(1.0d0 - real(roots(j)))
+    v(n+1:2*n) = v_tilde(n+1:2*n)/(1.0d0 + real(roots(j)))
+!
+end subroutine retraction_h2n
+
+subroutine get_roots(a, b, roots)
+!
+!   Compute the analytical solutions to the equation
+!
+!     a/(1 - l)^2 - b/(1 + l)^2 = 1.
+!
+!   Code generated with SymPy 1.13.1
+!   See http://www.sympy.org/ for more information.
+!
+    implicit none
+    complex*16, intent(in) :: a, b
+    complex*16, intent(out) :: roots(4)
+    complex*16 :: l1, l2, l3, l4
+!
+    if ((1.0d0/12.0d0)*a**2 - 1.0d0/6.0d0*a*b - 2.0d0/3.0d0*a + &
+        & (1.0d0/ 12.0d0)*b**2 + (2.0d0/3.0d0)*b == -4.0d0/3.0d0) then
+        l1 = -1.0d0/6.0d0*sqrt(3.0d0)*(sqrt(2.0d0*a - 2.0d0*b - &
+        & 2.0d0**(1.0d0/3.0d0)*(-54.0d0* (a + b)**2 - (-a + b - &
+        & 2.0d0)**3 + 36.0d0*(-a + b - 2.0d0)*(-a + b + 1.0d0))**( &
+        & 1.0d0/3.0d0) + 4.0d0) + sqrt(4.0d0*a - 4.0d0*b - &
+        & 12.0d0*sqrt(3.0d0)*(a + b)/sqrt( 2.0d0*a - 2.0d0*b - &
+        & 2.0d0**(1.0d0/3.0d0)*(-54.0d0*(a + b)**2 - (-a + b - &
+        & 2.0d0)**3 + 36.0d0*(-a + b - 2.0d0)*(-a + b + &
+        & 1.0d0))**(1.0d0/3.0d0) + 4.0d0) + 2.0d0**(1.0d0/ &
+        & 3.0d0)*(-54.0d0*(a + b)**2 - (-a + b - 2.0d0)**3 + &
+        & 36.0d0*(-a + b - 2.0d0)*(-a + b + 1.0d0))**(1.0d0/3.0d0) + &
+        & 8.0d0))
+    else
+        l1 = -1.0d0/6.0d0*sqrt(3.0d0)*(sqrt(2.0d0*a - 2.0d0*b + &
+        & (54.0d0*(a + b)**2 + sqrt ((54.0d0*(a + b)**2 + 36.0d0*(-a + &
+        & b + 1.0d0)*(a - b + 2.0d0) - (a - b + 2.0d0)**3)** 2 - (a**2 &
+        & - 2.0d0*a*b - 8.0d0*a + b**2 + 8.0d0*b + 16.0d0)**3) + &
+        & 36.0d0*(-a + b + 1.0d0)* (a - b + 2.0d0) - (a - b + &
+        & 2.0d0)**3)**(1.0d0/3.0d0) + 4.0d0 + (a**2 - 2.0d0*a*b - &
+        & 8.0d0*a + b**2 + 8.0d0*b + 16.0d0)/(54.0d0*(a + b)**2 + &
+        & sqrt((54.0d0*(a + b)**2 + 36.0d0*(-a + b + 1.0d0)*(a - b + &
+        & 2.0d0) - (a - b + 2.0d0)**3)**2 - (a**2 - 2.0d0*a*b - &
+        & 8.0d0*a + b**2 + 8.0d0*b + 16.0d0)**3) + 36.0d0*(-a + b + &
+        & 1.0d0)*(a - b + 2.0d0) - (a - b + 2.0d0)**3)**(1.0d0/3.0d0)) &
+        & + sqrt(4.0d0*a - 4.0d0*b - (54.0d0*(a + b)**2 + &
+        & sqrt((54.0d0*(a + b)**2 + (-a + b - 2.0d0)**3 - 36.0d0*(-a + &
+        & b - 2.0d0)*(-a + b + 1.0d0))**2 - (a**2 - 2.0d0*a*b - &
+        & 8.0d0*a + b**2 + 8.0d0*b + 16.0d0)**3) + 36.0d0*(-a + b + &
+        & 1.0d0)*(a - b + 2.0d0) - (a - b + 2.0d0)**3)**(1.0d0/3.0d0) &
+        & + 8.0d0 - (a**2 - 2.0d0 *a*b - 8.0d0*a + b**2 + 8.0d0*b + &
+        & 16.0d0)/(54.0d0*(a + b)**2 + sqrt((54.0d0*(a + b)** 2 + (-a &
+        & + b - 2.0d0)**3 - 36.0d0*(-a + b - 2.0d0)*(-a + b + &
+        & 1.0d0))**2 - (a**2 - 2.0d0*a*b - 8.0d0*a + b**2 + 8.0d0*b + &
+        & 16.0d0)**3) + 36.0d0*(-a + b + 1.0d0)*(a - b + 2.0d0) - (a - &
+        & b + 2.0d0)**3)**(1.0d0/3.0d0) - 12.0d0*sqrt(3.0d0)*(a + &
+        & b)/sqrt((a **2 - 2.0d0*a*b - 8.0d0*a + b**2 + 8.0d0*b + &
+        & (2.0d0*a - 2.0d0*b + (54.0d0*(a + b)**2 + sqrt((54.0d0*(a + &
+        & b)**2 + (-a + b - 2.0d0)**3 - 36.0d0*(-a + b - 2.0d0)*(-a + &
+        & b + 1.0d0))**2 - (a**2 - 2.0d0*a*b - 8.0d0*a + b**2 + &
+        & 8.0d0*b + 16.0d0)**3) + 36.0d0*(-a + b + 1.0d0)*(a - b + &
+        & 2.0d0) - (a - b + 2.0d0)**3)**(1.0d0/3.0d0) + &
+        & 4.0d0)*(54.0d0*(a + b )**2 + sqrt((54.0d0*(a + b)**2 + (-a + &
+        & b - 2.0d0)**3 - 36.0d0*(-a + b - 2.0d0)*( -a + b + &
+        & 1.0d0))**2 - (a**2 - 2.0d0*a*b - 8.0d0*a + b**2 + 8.0d0*b + &
+        & 16.0d0)**3) + 36.0d0 *(-a + b + 1.0d0)*(a - b + 2.0d0) - (a &
+        & - b + 2.0d0)**3)**(1.0d0/3.0d0) + 16.0d0)/ (54.0d0*(a + &
+        & b)**2 + sqrt((54.0d0*(a + b)**2 + (-a + b - 2.0d0)**3 - &
+        & 36.0d0*(-a + b - 2.0d0)*(-a + b + 1.0d0))**2 - (a**2 - &
+        & 2.0d0*a*b - 8.0d0*a + b**2 + 8.0d0*b + 16.0d0) **3) + &
+        & 36.0d0*(-a + b + 1.0d0)*(a - b + 2.0d0) - (a - b + &
+        & 2.0d0)**3)**(1.0d0/ 3.0d0))))
+    end if
+!
+    if ((1.0d0/12.0d0)*a**2 - 1.0d0/6.0d0*a*b - 2.0d0/3.0d0*a + &
+        & (1.0d0/ 12.0d0)*b**2 + (2.0d0/3.0d0)*b == -4.0d0/3.0d0) then
+        l2 = (1.0d0/6.0d0)*sqrt(3.0d0)*(-sqrt(2.0d0*a - 2.0d0*b - &
+        & 2.0d0**(1.0d0/3.0d0)*( -54.0d0*(a + b)**2 - (-a + b - &
+        & 2.0d0)**3 + 36.0d0*(-a + b - 2.0d0)*(-a + b + 1.0d0)) &
+        & **(1.0d0/3.0d0) + 4.0d0) + sqrt(4.0d0*a - 4.0d0*b - &
+        & 12.0d0*sqrt(3.0d0)*(a + b)/ sqrt(2.0d0*a - 2.0d0*b - &
+        & 2.0d0**(1.0d0/3.0d0)*(-54.0d0*(a + b)**2 - (-a + b - 2.0d0) &
+        & **3 + 36.0d0*(-a + b - 2.0d0)*(-a + b + &
+        & 1.0d0))**(1.0d0/3.0d0) + 4.0d0) + 2.0d0**( &
+        & 1.0d0/3.0d0)*(-54.0d0*(a + b)**2 - (-a + b - 2.0d0)**3 + &
+        & 36.0d0*(-a + b - 2.0d0)* (-a + b + 1.0d0))**(1.0d0/3.0d0) + &
+        & 8.0d0))
+    else
+        l2 = (1.0d0/6.0d0)*sqrt(3.0d0)*(-sqrt(2.0d0*a - 2.0d0*b + &
+        & (54.0d0*(a + b)**2 + sqrt((54.0d0*(a + b)**2 + 36.0d0*(-a + &
+        & b + 1.0d0)*(a - b + 2.0d0) - (a - b + 2.0d0)** 3)**2 - (a**2 &
+        & - 2.0d0*a*b - 8.0d0*a + b**2 + 8.0d0*b + 16.0d0)**3) + &
+        & 36.0d0*(-a + b + 1.0d0)*(a - b + 2.0d0) - (a - b + &
+        & 2.0d0)**3)**(1.0d0/3.0d0) + 4.0d0 + (a**2 - 2.0d0*a *b - &
+        & 8.0d0*a + b**2 + 8.0d0*b + 16.0d0)/(54.0d0*(a + b)**2 + &
+        & sqrt((54.0d0*(a + b)**2 + 36.0d0*(-a + b + 1.0d0)*(a - b + &
+        & 2.0d0) - (a - b + 2.0d0)**3)**2 - (a**2 - 2.0d0*a* b - &
+        & 8.0d0*a + b**2 + 8.0d0*b + 16.0d0)**3) + 36.0d0*(-a + b + &
+        & 1.0d0)*(a - b + 2.0d0) - (a - b + 2.0d0)**3)**(1.0d0/3.0d0)) &
+        & + sqrt(4.0d0*a - 4.0d0*b - (54.0d0*(a + b)**2 + &
+        & sqrt((54.0d0*(a + b)**2 + (-a + b - 2.0d0)**3 - 36.0d0*(-a + &
+        & b - 2.0d0)*(-a + b + 1.0d0))**2 - (a**2 - 2.0d0*a*b - &
+        & 8.0d0*a + b**2 + 8.0d0*b + 16.0d0)**3) + 36.0d0*(-a + b + &
+        & 1.0d0)*(a - b + 2.0d0) - (a - b + 2.0d0)**3)**(1.0d0/3.0d0) &
+        & + 8.0d0 - (a**2 - 2.0d0 *a*b - 8.0d0*a + b**2 + 8.0d0*b + &
+        & 16.0d0)/(54.0d0*(a + b)**2 + sqrt((54.0d0*(a + b)** 2 + (-a &
+        & + b - 2.0d0)**3 - 36.0d0*(-a + b - 2.0d0)*(-a + b + &
+        & 1.0d0))**2 - (a**2 - 2.0d0*a*b - 8.0d0*a + b**2 + 8.0d0*b + &
+        & 16.0d0)**3) + 36.0d0*(-a + b + 1.0d0)*(a - b + 2.0d0) - (a - &
+        & b + 2.0d0)**3)**(1.0d0/3.0d0) - 12.0d0*sqrt(3.0d0)*(a + &
+        & b)/sqrt((a **2 - 2.0d0*a*b - 8.0d0*a + b**2 + 8.0d0*b + &
+        & (2.0d0*a - 2.0d0*b + (54.0d0*(a + b)**2 + sqrt((54.0d0*(a + &
+        & b)**2 + (-a + b - 2.0d0)**3 - 36.0d0*(-a + b - 2.0d0)*(-a + &
+        & b + 1.0d0))**2 - (a**2 - 2.0d0*a*b - 8.0d0*a + b**2 + &
+        & 8.0d0*b + 16.0d0)**3) + 36.0d0*(-a + b + 1.0d0)*(a - b + &
+        & 2.0d0) - (a - b + 2.0d0)**3)**(1.0d0/3.0d0) + &
+        & 4.0d0)*(54.0d0*(a + b )**2 + sqrt((54.0d0*(a + b)**2 + (-a + &
+        & b - 2.0d0)**3 - 36.0d0*(-a + b - 2.0d0)*( -a + b + &
+        & 1.0d0))**2 - (a**2 - 2.0d0*a*b - 8.0d0*a + b**2 + 8.0d0*b + &
+        & 16.0d0)**3) + 36.0d0 *(-a + b + 1.0d0)*(a - b + 2.0d0) - (a &
+        & - b + 2.0d0)**3)**(1.0d0/3.0d0) + 16.0d0)/ (54.0d0*(a + &
+        & b)**2 + sqrt((54.0d0*(a + b)**2 + (-a + b - 2.0d0)**3 - &
+        & 36.0d0*(-a + b - 2.0d0)*(-a + b + 1.0d0))**2 - (a**2 - &
+        & 2.0d0*a*b - 8.0d0*a + b**2 + 8.0d0*b + 16.0d0) **3) + &
+        & 36.0d0*(-a + b + 1.0d0)*(a - b + 2.0d0) - (a - b + &
+        & 2.0d0)**3)**(1.0d0/ 3.0d0))))
+    end if
+!
+    if ((1.0d0/12.0d0)*a**2 - 1.0d0/6.0d0*a*b - 2.0d0/3.0d0*a + &
+        & (1.0d0/ 12.0d0)*b**2 + (2.0d0/3.0d0)*b == -4.0d0/3.0d0) then
+        l3 = (1.0d0/6.0d0)*sqrt(3.0d0)*(sqrt(2.0d0*a - 2.0d0*b - &
+        & 2.0d0**(1.0d0/3.0d0)*(-54.0d0 *(a + b)**2 - (-a + b - &
+        & 2.0d0)**3 + 36.0d0*(-a + b - 2.0d0)*(-a + b + 1.0d0))**( &
+        & 1.0d0/3.0d0) + 4.0d0) - sqrt(4.0d0*a - 4.0d0*b + &
+        & 12.0d0*sqrt(3.0d0)*(a + b)/sqrt( 2.0d0*a - 2.0d0*b - &
+        & 2.0d0**(1.0d0/3.0d0)*(-54.0d0*(a + b)**2 - (-a + b - &
+        & 2.0d0)**3 + 36.0d0*(-a + b - 2.0d0)*(-a + b + &
+        & 1.0d0))**(1.0d0/3.0d0) + 4.0d0) + 2.0d0**(1.0d0/ &
+        & 3.0d0)*(-54.0d0*(a + b)**2 - (-a + b - 2.0d0)**3 + &
+        & 36.0d0*(-a + b - 2.0d0)*(-a + b + 1.0d0))**(1.0d0/3.0d0) + &
+        & 8.0d0))
+    else
+        l3 = (1.0d0/6.0d0)*sqrt(3.0d0)*(sqrt(2.0d0*a - 2.0d0*b + &
+        & (54.0d0*(a + b)**2 + sqrt ((54.0d0*(a + b)**2 + 36.0d0*(-a + &
+        & b + 1.0d0)*(a - b + 2.0d0) - (a - b + 2.0d0)**3)** 2 - (a**2 &
+        & - 2.0d0*a*b - 8.0d0*a + b**2 + 8.0d0*b + 16.0d0)**3) + &
+        & 36.0d0*(-a + b + 1.0d0)* (a - b + 2.0d0) - (a - b + &
+        & 2.0d0)**3)**(1.0d0/3.0d0) + 4.0d0 + (a**2 - 2.0d0*a*b - &
+        & 8.0d0*a + b**2 + 8.0d0*b + 16.0d0)/(54.0d0*(a + b)**2 + &
+        & sqrt((54.0d0*(a + b)**2 + 36.0d0*(-a + b + 1.0d0)*(a - b + &
+        & 2.0d0) - (a - b + 2.0d0)**3)**2 - (a**2 - 2.0d0*a*b - &
+        & 8.0d0*a + b**2 + 8.0d0*b + 16.0d0)**3) + 36.0d0*(-a + b + &
+        & 1.0d0)*(a - b + 2.0d0) - (a - b + 2.0d0)**3)**(1.0d0/3.0d0)) &
+        & - sqrt(4.0d0*a - 4.0d0*b - (54.0d0*(a + b)**2 + &
+        & sqrt((54.0d0*(a + b)**2 + 36.0d0*(-a + b + 1.0d0)*(a - b + &
+        & 2.0d0) - (a - b + 2.0d0)** 3)**2 - (a**2 - 2.0d0*a*b - &
+        & 8.0d0*a + b**2 + 8.0d0*b + 16.0d0)**3) + 36.0d0*(-a + b + &
+        & 1.0d0)*(a - b + 2.0d0) - (a - b + 2.0d0)**3)**(1.0d0/3.0d0) &
+        & + 8.0d0 - (a**2 - 2.0d0*a *b - 8.0d0*a + b**2 + 8.0d0*b + &
+        & 16.0d0)/(54.0d0*(a + b)**2 + sqrt((54.0d0*(a + b)**2 + &
+        & 36.0d0*(-a + b + 1.0d0)*(a - b + 2.0d0) - (a - b + &
+        & 2.0d0)**3)**2 - (a**2 - 2.0d0*a* b - 8.0d0*a + b**2 + &
+        & 8.0d0*b + 16.0d0)**3) + 36.0d0*(-a + b + 1.0d0)*(a - b + &
+        & 2.0d0) - (a - b + 2.0d0)**3)**(1.0d0/3.0d0) + &
+        & 12.0d0*sqrt(3.0d0)*(a + b)/sqrt((a**2 - 2.0d0*a*b - 8.0d0*a &
+        & + b**2 + 8.0d0*b + (2.0d0*a - 2.0d0*b + (54.0d0*(a + b)**2 + &
+        & sqrt((54.0d0 *(a + b)**2 + 36.0d0*(-a + b + 1.0d0)*(a - b + &
+        & 2.0d0) - (a - b + 2.0d0)**3)**2 - (a**2 - 2.0d0*a*b - &
+        & 8.0d0*a + b**2 + 8.0d0*b + 16.0d0)**3) + 36.0d0*(-a + b + &
+        & 1.0d0)*(a - b + 2.0d0) - (a - b + 2.0d0)**3)**(1.0d0/3.0d0) &
+        & + 4.0d0)*(54.0d0*(a + b)**2 + sqrt((54.0d0*(a + b)**2 + &
+        & 36.0d0*(-a + b + 1.0d0)*(a - b + 2.0d0) - (a - b + 2.0d0)** &
+        & 3)**2 - (a**2 - 2.0d0*a*b - 8.0d0*a + b**2 + 8.0d0*b + &
+        & 16.0d0)**3) + 36.0d0*(-a + b + 1.0d0)*(a - b + 2.0d0) - (a - &
+        & b + 2.0d0)**3)**(1.0d0/3.0d0) + 16.0d0)/(54.0d0*(a + b) **2 &
+        & + sqrt((54.0d0*(a + b)**2 + 36.0d0*(-a + b + 1.0d0)*(a - b + &
+        & 2.0d0) - (a - b + 2.0d0)**3)**2 - (a**2 - 2.0d0*a*b - &
+        & 8.0d0*a + b**2 + 8.0d0*b + 16.0d0)**3) + 36.0d0*(-a + b + &
+        & 1.0d0)*(a - b + 2.0d0) - (a - b + &
+        & 2.0d0)**3)**(1.0d0/3.0d0))))
+    end if
+!
+    if ((1.0d0/12.0d0)*a**2 - 1.0d0/6.0d0*a*b - 2.0d0/3.0d0*a + &
+        & (1.0d0/ 12.0d0)*b**2 + (2.0d0/3.0d0)*b == -4.0d0/3.0d0) then
+        l4 = (1.0d0/6.0d0)*sqrt(3.0d0)*(sqrt(2.0d0*a - 2.0d0*b - &
+        & 2.0d0**(1.0d0/3.0d0)*(-54.0d0 *(a + b)**2 - (-a + b - &
+        & 2.0d0)**3 + 36.0d0*(-a + b - 2.0d0)*(-a + b + 1.0d0))**( &
+        & 1.0d0/3.0d0) + 4.0d0) + sqrt(4.0d0*a - 4.0d0*b + &
+        & 12.0d0*sqrt(3.0d0)*(a + b)/sqrt( 2.0d0*a - 2.0d0*b - &
+        & 2.0d0**(1.0d0/3.0d0)*(-54.0d0*(a + b)**2 - (-a + b - &
+        & 2.0d0)**3 + 36.0d0*(-a + b - 2.0d0)*(-a + b + &
+        & 1.0d0))**(1.0d0/3.0d0) + 4.0d0) + 2.0d0**(1.0d0/ &
+        & 3.0d0)*(-54.0d0*(a + b)**2 - (-a + b - 2.0d0)**3 + &
+        & 36.0d0*(-a + b - 2.0d0)*(-a + b + 1.0d0))**(1.0d0/3.0d0) + &
+        & 8.0d0))
+    else
+        l4 = (1.0d0/6.0d0)*sqrt(3.0d0)*(sqrt(2.0d0*a - 2.0d0*b + &
+        & (54.0d0*(a + b)**2 + sqrt ((54.0d0*(a + b)**2 + 36.0d0*(-a + &
+        & b + 1.0d0)*(a - b + 2.0d0) - (a - b + 2.0d0)**3)** 2 - (a**2 &
+        & - 2.0d0*a*b - 8.0d0*a + b**2 + 8.0d0*b + 16.0d0)**3) + &
+        & 36.0d0*(-a + b + 1.0d0)* (a - b + 2.0d0) - (a - b + &
+        & 2.0d0)**3)**(1.0d0/3.0d0) + 4.0d0 + (a**2 - 2.0d0*a*b - &
+        & 8.0d0*a + b**2 + 8.0d0*b + 16.0d0)/(54.0d0*(a + b)**2 + &
+        & sqrt((54.0d0*(a + b)**2 + 36.0d0*(-a + b + 1.0d0)*(a - b + &
+        & 2.0d0) - (a - b + 2.0d0)**3)**2 - (a**2 - 2.0d0*a*b - &
+        & 8.0d0*a + b**2 + 8.0d0*b + 16.0d0)**3) + 36.0d0*(-a + b + &
+        & 1.0d0)*(a - b + 2.0d0) - (a - b + 2.0d0)**3)**(1.0d0/3.0d0)) &
+        & + sqrt(4.0d0*a - 4.0d0*b - (54.0d0*(a + b)**2 + &
+        & sqrt((54.0d0*(a + b)**2 + 36.0d0*(-a + b + 1.0d0)*(a - b + &
+        & 2.0d0) - (a - b + 2.0d0)** 3)**2 - (a**2 - 2.0d0*a*b - &
+        & 8.0d0*a + b**2 + 8.0d0*b + 16.0d0)**3) + 36.0d0*(-a + b + &
+        & 1.0d0)*(a - b + 2.0d0) - (a - b + 2.0d0)**3)**(1.0d0/3.0d0) &
+        & + 8.0d0 - (a**2 - 2.0d0*a *b - 8.0d0*a + b**2 + 8.0d0*b + &
+        & 16.0d0)/(54.0d0*(a + b)**2 + sqrt((54.0d0*(a + b)**2 + &
+        & 36.0d0*(-a + b + 1.0d0)*(a - b + 2.0d0) - (a - b + &
+        & 2.0d0)**3)**2 - (a**2 - 2.0d0*a* b - 8.0d0*a + b**2 + &
+        & 8.0d0*b + 16.0d0)**3) + 36.0d0*(-a + b + 1.0d0)*(a - b + &
+        & 2.0d0) - (a - b + 2.0d0)**3)**(1.0d0/3.0d0) + &
+        & 12.0d0*sqrt(3.0d0)*(a + b)/sqrt((a**2 - 2.0d0*a*b - 8.0d0*a &
+        & + b**2 + 8.0d0*b + (2.0d0*a - 2.0d0*b + (54.0d0*(a + b)**2 + &
+        & sqrt((54.0d0 *(a + b)**2 + 36.0d0*(-a + b + 1.0d0)*(a - b + &
+        & 2.0d0) - (a - b + 2.0d0)**3)**2 - (a**2 - 2.0d0*a*b - &
+        & 8.0d0*a + b**2 + 8.0d0*b + 16.0d0)**3) + 36.0d0*(-a + b + &
+        & 1.0d0)*(a - b + 2.0d0) - (a - b + 2.0d0)**3)**(1.0d0/3.0d0) &
+        & + 4.0d0)*(54.0d0*(a + b)**2 + sqrt((54.0d0*(a + b)**2 + &
+        & 36.0d0*(-a + b + 1.0d0)*(a - b + 2.0d0) - (a - b + 2.0d0)** &
+        & 3)**2 - (a**2 - 2.0d0*a*b - 8.0d0*a + b**2 + 8.0d0*b + &
+        & 16.0d0)**3) + 36.0d0*(-a + b + 1.0d0)*(a - b + 2.0d0) - (a - &
+        & b + 2.0d0)**3)**(1.0d0/3.0d0) + 16.0d0)/(54.0d0*(a + b) **2 &
+        & + sqrt((54.0d0*(a + b)**2 + 36.0d0*(-a + b + 1.0d0)*(a - b + &
+        & 2.0d0) - (a - b + 2.0d0)**3)**2 - (a**2 - 2.0d0*a*b - &
+        & 8.0d0*a + b**2 + 8.0d0*b + 16.0d0)**3) + 36.0d0*(-a + b + &
+        & 1.0d0)*(a - b + 2.0d0) - (a - b + &
+        & 2.0d0)**3)**(1.0d0/3.0d0))))
+    end if
+!
+    roots(1) = l1
+    roots(2) = l2
+    roots(3) = l3
+    roots(4) = l4
+!
+end subroutine get_roots
 
 end module gext
