@@ -18,6 +18,7 @@ type extrapolator_type
     integer :: last
     integer :: fitting
     logical :: tangent_set
+    logical :: parallel_transport
     real(dp) :: eps
 end type extrapolator_type
 
@@ -66,6 +67,7 @@ subroutine init_extrapolator(extrapolator,q,nbas,nocc,fitting,eps,error)
     extrapolator % nocc = nocc
     extrapolator % eps = eps
     extrapolator % tangent_set = .false.
+    extrapolator % parallel_transport = .true.
 !
 end subroutine init_extrapolator
 
@@ -110,29 +112,34 @@ subroutine guess_c(extrapolator,target_descriptor,nd,c,nbas,nocc,error)
     real(dp), intent(out) :: c(nbas,nocc)
     integer, intent(out) :: error
 !
-    real(dp), allocatable :: gamma_guess(:,:)
-    integer :: info
+    real(dp), allocatable :: gamma_guess(:,:), coefficients(:)
+    integer :: info, q
 !
     error = 0
+    q = min(extrapolator%n,extrapolator%q)
 !
-    allocate(gamma_guess(nbas,nocc),stat=info)
+    allocate(gamma_guess(nbas,nocc),coefficients(q),stat=info)
     if (info.ne.0) then
         error = 1
         return
     end if
 !
-!   Perform the extrapolation.
+!   Get the coefficients.
 !
-    call extrapolate(extrapolator,target_descriptor,nd, &
-        & extrapolator%gammas_hor,nbas,nocc,gamma_guess,error)
+    call fitting(extrapolator,nd,q,target_descriptor,coefficients,error)
     if (error.ne.0) return
+!
+!   Assemble the linear combination.
+!
+    call dgemv("n",nbas*nocc,q,1.0d0,extrapolator%gammas_hor, &
+        & nbas*nocc,coefficients,1,0.0d0,gamma_guess,1)
 !
 !   Map the guess tangent vector back to the manifold.
 !
     call grassmann_exp(extrapolator%c0,gamma_guess,c,nbas,nocc,error)
     if (error.ne.0) return
 !
-    deallocate(gamma_guess,stat=info)
+    deallocate(gamma_guess,coefficients,stat=info)
     if (info.ne.0) then
         error = 2
         return
@@ -235,6 +242,7 @@ subroutine load_xy(extrapolator,c,nbas,nocc,xy,error)
     call to_oao(c,dx,tmp,nbas,error)
     if (error.ne.0) return
     dx = tmp
+    call save_matrix(dx,nbas,nbas,"dx",extrapolator%n)
 !
 !   Tests for now.
 !
@@ -263,29 +271,43 @@ subroutine guess_xy(extrapolator,target_descriptor,nd,c,nbas,nocc,xy,error)
     type(extrapolator_type), intent(inout) :: extrapolator
     integer, intent(in) :: nd, nbas, nocc
     real(dp), intent(in) :: target_descriptor(nd)
-    real(dp), intent(in) :: c(nbas,nocc)
+    real(dp), intent(in) :: c(nbas,nbas)
     real(dp), intent(out) :: xy((nbas-nocc)*nocc*2)
     integer, intent(out) :: error
 !
-    real(dp), allocatable :: dx_guess(:,:), tmp(:,:)
-    integer :: info, i, a
+    real(dp), allocatable :: dx_guess(:,:), tmp(:,:), coefficients(:)
+    integer :: info, i, a, q
     real(dp) :: dev
 !
     error = 0
+    q = min(extrapolator%n,extrapolator%q)
 !
-    allocate(dx_guess(nbas,nbas),tmp(nbas,nbas),stat=info)
+    allocate(dx_guess(nbas,nbas),tmp(nbas,nbas),coefficients(q), &
+        & stat=info)
     if (info.ne.0) then
         error = 1
         return
     end if
 !
-!   Extrapolate.
+!   Get the coefficients.
 !
-    call extrapolate(extrapolator,target_descriptor,nd, &
-        & extrapolator%dxs,nbas,nocc,dx_guess,error)
+    call fitting(extrapolator,nd,q,target_descriptor,coefficients,error)
     if (error.ne.0) return
-    call save_matrix(dx_guess,nbas,nbas,"dx_guess",extrapolator%n)
 !
+!   Assemble the linear combination.
+!
+    if (.not.extrapolator%parallel_transport) then
+        call dgemv("n",nbas*nbas,q,1.0d0,extrapolator%dxs, &
+            & nbas*nbas,coefficients,1,0.0d0,dx_guess,1)
+    else
+        dx_guess = 0.0d0
+        do i = 1, q
+            call parallel_transport(extrapolator%cs(:,:,i),c, &
+                & extrapolator%dxs(:,:,i),tmp,nbas,nocc,error)
+            if (error.ne.0) return
+            dx_guess = dx_guess + coefficients(i)*tmp
+        end do
+    end if
     call tangent_deviation(dx_guess,c,nbas,nocc,dev,error)
     if (error.ne.0) return
     write(6,*) "dev_guess", dev
@@ -526,70 +548,6 @@ subroutine to_mo(c,d_oao,d_mo,nbas,error)
     end if
 end subroutine to_mo
 
-subroutine extrapolate(extrapolator,target_descriptor,nd,vectors,m,n, &
-        & guess_vector,error)
-    implicit none
-    type(extrapolator_type), intent(in) :: extrapolator
-    integer, intent(in) :: nd, m, n
-    real(dp), intent(in) :: target_descriptor(nd), &
-        & vectors(m,n,extrapolator%q)
-    real(dp), intent(out) :: guess_vector(m,n)
-    integer, intent(out) :: error
-!
-    real(dp), allocatable :: coefficients(:)
-    integer :: info, q
-!
-    error = 0
-!
-!   Given the new descriptor, find the linear combination coefficients.
-!
-!   1) Set up the variables.
-!
-    q = min(extrapolator%n,extrapolator%q)
-    if (q.lt.2) then
-        error = 42
-        return
-    end if
-!
-    allocate(coefficients(q),stat=info)
-    if (info.ne.0) then
-        error = 1
-        return
-    end if
-!
-!   2) Actual fitting.
-!
-    if (extrapolator%fitting.eq.0) then
-        call ls_fitting(extrapolator%descriptors,nd,q, &
-            & target_descriptor,extrapolator%eps,coefficients,&
-            & error)
-    else if (extrapolator%fitting.eq.1) then
-        call diff_fitting(extrapolator%descriptors,nd,q, &
-            & target_descriptor,extrapolator%eps,coefficients,&
-            & extrapolator%last,error)
-    else if (extrapolator%fitting.eq.2) then
-        call tr_fitting(extrapolator%descriptors,nd,q, &
-            & target_descriptor,extrapolator%eps,coefficients,&
-            & extrapolator%last,error)
-    else
-        error = 43
-        return
-    end if
-    if (error.ne.0) return
-!
-!   Construct the linear combinations of previous tangent vectors.
-!
-    call dgemv("n",m*n,q,1.0d0,vectors,m*n,coefficients,1,0.0d0, &
-        & guess_vector,1)
-!
-    deallocate(coefficients,stat=info)
-    if (info.ne.0) then
-        error = 2
-        return
-    end if
-!
-end subroutine extrapolate
-
 subroutine memory(extrapolator,nbas,nocc,nd,mode,error)
 !
 !   Check if the memory is allocated and if not, allocate it.
@@ -765,6 +723,46 @@ subroutine diff_fitting(descriptors,nd,q,target_descriptor,eps, &
     end if
 !
 end subroutine diff_fitting
+
+subroutine fitting(extrapolator,nd,q,target_descriptor,coefficients, &
+        & error)
+    implicit none
+    type(extrapolator_type), intent(in) :: extrapolator
+    integer, intent(in) :: nd, q
+    real(dp), intent(in) :: target_descriptor(nd)
+    real(dp), intent(out) :: coefficients(q)
+    integer, intent(out) :: error
+!
+    error = 0
+    if (extrapolator%fitting.eq.0) then
+        if (q.lt.1) then
+            error = 1
+            return
+        end if
+        call ls_fitting(extrapolator%descriptors,nd,q, &
+            & target_descriptor,extrapolator%eps,coefficients,&
+            & error)
+    else if (extrapolator%fitting.eq.1) then
+        if (q.lt.2) then
+            error = 1
+            return
+        end if
+        call diff_fitting(extrapolator%descriptors,nd,q, &
+            & target_descriptor,extrapolator%eps,coefficients,&
+            & extrapolator%last,error)
+    else if (extrapolator%fitting.eq.2) then
+        if (q.lt.2) then
+            error = 1
+            return
+        end if
+        call tr_fitting(extrapolator%descriptors,nd,q, &
+            & target_descriptor,extrapolator%eps,coefficients,&
+            & extrapolator%last,error)
+    else
+        error = 43
+        return
+    end if
+end subroutine fitting
 
 subroutine ls_fitting(descriptors,nd,q,target_descriptor,eps, &
         & coefficients,error)
