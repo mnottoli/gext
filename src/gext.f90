@@ -238,7 +238,6 @@ subroutine load_xy(extrapolator,c,nbas,nocc,xy,error)
 !
     real(dp), allocatable :: dx(:,:), tmp(:,:)
     integer :: i, a, info
-    real(dp) :: dev
 !
     error = 0
 !
@@ -273,13 +272,6 @@ subroutine load_xy(extrapolator,c,nbas,nocc,xy,error)
     call to_oao(c,dx,tmp,nbas,error)
     if (error.ne.0) return
     dx = tmp
-    call save_matrix(dx,nbas,nbas,"dx",extrapolator%n)
-!
-!   Tests for now.
-!
-    call tangent_deviation(dx,c,nbas,nocc,dev,error)
-    if (error.ne.0) return
-    write(6,*) "dev", dev
 !
 !   Add the new quantities to the buffers.
 !
@@ -339,9 +331,11 @@ subroutine guess_xy(extrapolator,target_descriptor,nd,c,nbas,nocc,xy,error)
             dx_guess = dx_guess + coefficients(i)*tmp
         end do
     end if
-    call tangent_deviation(dx_guess,c,nbas,nocc,dev,error)
-    if (error.ne.0) return
-    write(6,*) "dev_guess", dev
+    if (extrapolator%verbose) then
+        call tangent_deviation(dx_guess,c,nbas,nocc,dev,error)
+        if (error.ne.0) return
+        write(6,*) "dev_guess", dev
+    end if
 !
 !   Convert to MO.
 !
@@ -375,8 +369,10 @@ subroutine guess_xy(extrapolator,target_descriptor,nd,c,nbas,nocc,xy,error)
             return
         end if
     end if
-    call deviation_xy(xy,nocc*(nbas-nocc),dev)
-    write(6,*) "H^2n deviation:", dev
+    if (extrapolator%verbose) then
+        call deviation_xy(xy,nocc*(nbas-nocc),dev)
+        write(6,*) "H^2n deviation:", dev
+    end if
     xy = xy/sqrt(2.0d0)
 !
     deallocate(dx_guess,tmp,stat=info)
