@@ -5,27 +5,44 @@ implicit none
 integer, parameter :: dp = kind(1.0d0)
 
 type extrapolator_type
-    integer :: test
+!
+!   Main buffers.
+!
     real(dp), allocatable :: cs(:,:,:)
     real(dp), allocatable :: gammas_hor(:,:,:)
     real(dp), allocatable :: descriptors(:,:)
-    real(dp), allocatable :: c0(:,:)
     real(dp), allocatable :: dxs(:,:,:)
+!
+!   Information about the tangent.
+!
+    real(dp), allocatable :: c0(:,:)
+    logical :: tangent_set
+!
+!   Indexes and steps.
+!
     integer :: q
     integer :: n
+    integer :: last
+!
+!   Dimensions of matrices.
+!
     integer :: nbas
     integer :: nocc
-    integer :: last
+    integer :: nd
+!
+!   Options.
+!
     integer :: fitting
-    logical :: tangent_set
     real(dp) :: eps
     logical :: parallel_transport
-    logical :: retract_h2n
+    logical :: retract_xy
+    logical :: verbose
 end type extrapolator_type
 
 contains
 
-subroutine init_extrapolator(extrapolator,q,nbas,nocc,fitting,eps,error)
+subroutine init_extrapolator(extrapolator,q,nocc,error,fitting, &
+        & eps,parallel_transport,retract_xy,verbose)
 !
 !   Initialize the extrapolator with the input arguments.
 !
@@ -36,40 +53,53 @@ subroutine init_extrapolator(extrapolator,q,nbas,nocc,fitting,eps,error)
 !                      2: quasi time reversible fitting
 !       eps:       Regularization.
 !
-    implicit none
-    integer, intent(in) :: q, nbas, nocc, fitting
-    real(dp), intent(in) :: eps
     type(extrapolator_type), intent(out) :: extrapolator
+    integer, intent(in) :: q, nocc
+    integer, intent(in), optional :: fitting
     integer, intent(out) :: error
+    real(dp), intent(in), optional :: eps
+    logical, intent(in), optional :: parallel_transport, retract_xy, &
+        & verbose
+!
+    logical :: fail
 !
     error = 0
 !
-!   Perform some sanity check on the arguments.
+!   Set the mandatory arguments. Note: nbas and nd are evinced when
+!   data is loaded.
 !
-    if (eps.lt.0) then
+    extrapolator%fitting = fitting
+    extrapolator%q = q
+    extrapolator%nocc = nocc
+!
+!   Set the optional arguments.
+!
+    extrapolator%eps = 1d-4
+    if (present(eps)) extrapolator % eps = eps
+!
+    extrapolator%parallel_transport = .false.
+    if (present(parallel_transport)) &
+        & extrapolator%parallel_transport = parallel_transport
+!
+    extrapolator%retract_xy = .false.
+    if (present(retract_xy)) extrapolator%retract_xy = retract_xy
+!
+    extrapolator%verbose = .false.
+    if (present(verbose)) extrapolator%verbose = verbose
+!
+!   Internals.
+!
+    extrapolator%tangent_set = .false.
+    extrapolator%n = 0
+!
+!   Sanity checks.
+!
+    fail = .false.
+    if (eps.lt.0.0d0) fail = .true.
+    if ((fitting.lt.0).or.(fitting.gt.2)) fail = .true.
+    if (fail) then
         error = 1
-        return
     end if
-    if (q.lt.2) then
-        error = 2
-        return
-    end if
-    if ((fitting.lt.0).or.(fitting.gt.2)) then
-        error = 3
-        return
-    end if
-!
-!   Set the variables.
-!
-    extrapolator % fitting = fitting
-    extrapolator % q = q
-    extrapolator % n = 0
-    extrapolator % nbas = nbas
-    extrapolator % nocc = nocc
-    extrapolator % eps = eps
-    extrapolator % tangent_set = .false.
-    extrapolator % parallel_transport = .true.
-    extrapolator % retract_h2n = .true.
 !
 end subroutine init_extrapolator
 
@@ -107,7 +137,6 @@ subroutine guess_c(extrapolator,target_descriptor,nd,c,nbas,nocc,error)
 !
 !   Given a new descriptor, get a guess for the coefficient matrix.
 !
-    implicit none
     type(extrapolator_type), intent(inout) :: extrapolator
     integer, intent(in) :: nd, nbas, nocc
     real(dp), intent(in) :: target_descriptor(nd)
@@ -269,7 +298,6 @@ subroutine guess_xy(extrapolator,target_descriptor,nd,c,nbas,nocc,xy,error)
 !
 !   Given a new descriptor, get a guess for the coefficient matrix.
 !
-    implicit none
     type(extrapolator_type), intent(inout) :: extrapolator
     integer, intent(in) :: nd, nbas, nocc
     real(dp), intent(in) :: target_descriptor(nd)
@@ -333,13 +361,13 @@ subroutine guess_xy(extrapolator,target_descriptor,nd,c,nbas,nocc,xy,error)
 !   If required, retract to the hyperboloid X^2 + Y^2 = 1.
 !
     xy = xy*sqrt(2.0d0)
-    if (extrapolator%retract_h2n) then
+    if (extrapolator%retract_xy) then
         allocate(tmp_xy(nocc*(nbas-nocc)*2),stat=info)
         if (info.ne.0) then
             error = 13
             return
         end if
-        call retraction_h2n(xy,nocc*(nbas-nocc),tmp_xy)
+        call retraction_xy(xy,nocc*(nbas-nocc),tmp_xy)
         xy = tmp_xy
         deallocate(tmp_xy,stat=info)
         if (info.ne.0) then
@@ -347,7 +375,7 @@ subroutine guess_xy(extrapolator,target_descriptor,nd,c,nbas,nocc,xy,error)
             return
         end if
     end if
-    call deviation_h2n(xy,nocc*(nbas-nocc),dev)
+    call deviation_xy(xy,nocc*(nbas-nocc),dev)
     write(6,*) "H^2n deviation:", dev
     xy = xy/sqrt(2.0d0)
 !
@@ -398,7 +426,6 @@ subroutine square_to_lt(square,lt,n)
 !
 !   Given a symmetric square matrix, assemble the lower triangular.
 !
-    implicit none
     integer, intent(in) :: n
     real(dp), intent(in) :: square(n,n)
     real(dp), intent(out) :: lt(n*(n+1)/2)
@@ -420,7 +447,6 @@ subroutine lt_to_square(lt,square,n)
 !
 !   Given a lower triangular matrix, assemble the square symmetric.
 !
-    implicit none
     integer, intent(in) :: n
     real(dp), intent(in) :: lt(n*(n+1)/2)
     real(dp), intent(out) :: square(n,n)
@@ -443,7 +469,6 @@ subroutine get_sqrt_overlap(ovlp,sqrt_ovlp,nbas,error)
 !
 !   Compute the square root of the overlap.
 !
-    implicit none
     integer, intent(in) :: nbas
     real(dp), intent(out) :: sqrt_ovlp(nbas,nbas)
     real(dp), intent(in) :: ovlp(nbas,nbas)
@@ -517,7 +542,6 @@ end subroutine get_sqrt_overlap
 ! Internal functions
 
 subroutine to_oao(c,d_mo,d_oao,nbas,error)
-    implicit none
     integer, intent(in) :: nbas
     real(dp), intent(in) :: c(nbas,nbas), d_mo(nbas,nbas)
     real(dp), intent(out) :: d_oao(nbas,nbas)
@@ -545,7 +569,6 @@ subroutine to_oao(c,d_mo,d_oao,nbas,error)
 end subroutine to_oao
 
 subroutine to_mo(c,d_oao,d_mo,nbas,error)
-    implicit none
     integer, intent(in) :: nbas
     real(dp), intent(in) :: c(nbas,nbas), d_oao(nbas,nbas)
     real(dp), intent(out) :: d_mo(nbas,nbas)
@@ -580,7 +603,6 @@ subroutine memory(extrapolator,nbas,nocc,nd,mode,error)
 !            1: coefficients
 !            2: perturbed density
 !
-    implicit none
     type(extrapolator_type), intent(inout) :: extrapolator
     integer, intent(in) :: nbas, nocc, nd
     integer, intent(out) :: error
@@ -640,7 +662,6 @@ end subroutine memory
 
 subroutine tr_fitting(descriptors,nd,q,target_descriptor,eps, &
         & coefficients,last,error)
-    implicit none
     integer, intent(in) :: nd, q, last
     real(dp), intent(in) :: descriptors(nd, q), target_descriptor(nd), &
         & eps
@@ -701,7 +722,6 @@ end subroutine tr_fitting
 
 subroutine diff_fitting(descriptors,nd,q,target_descriptor,eps, &
         & coefficients,last,error)
-    implicit none
     integer, intent(in) :: nd, q, last
     real(dp), intent(in) :: descriptors(nd, q), target_descriptor(nd), &
         & eps
@@ -750,7 +770,6 @@ end subroutine diff_fitting
 
 subroutine fitting(extrapolator,nd,q,target_descriptor,coefficients, &
         & error)
-    implicit none
     type(extrapolator_type), intent(in) :: extrapolator
     integer, intent(in) :: nd, q
     real(dp), intent(in) :: target_descriptor(nd)
@@ -795,7 +814,6 @@ subroutine ls_fitting(descriptors,nd,q,target_descriptor,eps, &
 !   of size (nd), find the linear combination that best approximates it.
 !   The argument eps sets the Tikhonov regularization.
 !
-    implicit none
     integer, intent(in) :: nd, q
     real(dp), intent(in) :: descriptors(nd, q), target_descriptor(nd), &
         & eps
@@ -853,7 +871,6 @@ subroutine grassmann_log(c0,c,gamma_hor,nbas,nocc,error)
 !   (gamma_hor) is the horizontal lift of the tangent vector (to c0) of size
 !   (nbas,nocc).
 !
-    implicit none
     integer, intent(in) :: nbas, nocc
     real(dp), intent(in) :: c0(nbas,nocc), c(nbas,nocc)
     real(dp), intent(out) :: gamma_hor(nbas,nocc)
@@ -939,7 +956,6 @@ subroutine grassmann_exp(c0,gamma_hor,c,nbas,nocc,error)
 !   matrices are Löwdin normalized and of size (nbas,nocc). The
 !   horizontal lift (gamma_hor) is of size (nbas,nocc).
 !
-    implicit none
     integer, intent(in) :: nbas, nocc
     real(dp), intent(in) :: c0(nbas,nocc), gamma_hor(nbas,nocc)
     real(dp), intent(out) :: c(nbas,nocc)
@@ -1072,7 +1088,6 @@ subroutine parallel_transport(c0,c1,dx0,dx1,nbas,nocc,error)
 !   orbitals, the result is also returned in orthonormalized atomic
 !   orbitals. For closed shell calculations nocc is the number of pairs.
 !
-    implicit none
     integer, intent(in) :: nbas, nocc
     real(dp), intent(in) :: c0(nbas,nbas), c1(nbas,nbas), dx0(nbas,nbas)
     real(dp), intent(out) :: dx1(nbas,nbas)
@@ -1177,7 +1192,6 @@ subroutine horlift_to_tan(dx,g,c,nbas,nocc,error)
 !   Given a horizontal lift (g) and the Löwdin normalized coefficient
 !   matrix (c), find the corresponding response density dx in oao.
 !
-    implicit none
     integer, intent(in) :: nbas, nocc
     real(dp), intent(in) :: c(nbas,nbas), g(nbas,nocc)
     real(dp), intent(out) :: dx(nbas,nbas)
@@ -1235,7 +1249,6 @@ subroutine tan_to_horlift(dx,g,c,nbas,nocc)
 !   coefficient matrix (c), find the corresponding horizontal lift g,
 !   also called Gamma.
 !
-    implicit none
     integer, intent(in) :: nbas, nocc
     real(dp), intent(in) :: c(nbas,nbas), dx(nbas,nbas)
     real(dp), intent(out) :: g(nbas,nocc)
@@ -1252,7 +1265,6 @@ subroutine tangent_deviation(dx,c,nbas,nocc,dev,error)
 !   normalized coefficient matrix c, check how far dx is from the
 !   tangent space.
 !
-    implicit none
     integer, intent(in) :: nbas, nocc
     real(dp), intent(in) :: c(nbas,nbas), dx(nbas,nbas)
     real(dp), intent(out) :: dev
@@ -1299,7 +1311,6 @@ subroutine tangent_deviation(dx,c,nbas,nocc,dev,error)
 !   Check if the mappings from the tangent to the horizontal lift and
 !   back work.
 !
-    implicit none
     integer, intent(in) :: nbas, nocc
     real(dp), intent(in) :: c(nbas,nbas), dx(nbas,nbas)
     integer, intent(out) :: error
@@ -1353,7 +1364,6 @@ subroutine tangent_deviation(dx,c,nbas,nocc,dev,error)
 end subroutine test_mappings
 
 subroutine save_matrix(a,m,n,basename,frame)
-    implicit none
     integer, intent(in) :: m, n, frame
     real*8, intent(in) :: a(m,n)
     character(len=*), intent(in) :: basename
@@ -1370,7 +1380,7 @@ subroutine save_matrix(a,m,n,basename,frame)
     close(100)
 end subroutine save_matrix
 
-subroutine deviation_h2n(v,n,dev)
+subroutine deviation_xy(v,n,dev)
 !
 !   Given a vector v in R^2n, compute the deviation from the hyperboloid
 !
@@ -1381,7 +1391,6 @@ subroutine deviation_h2n(v,n,dev)
 !     Λ := (I_n 0  )
 !          (0  -I_n).
 !
-    implicit none
     integer, intent(in) :: n
     real*8, intent(in) :: v(2*n)
     real*8, intent(out) :: dev
@@ -1392,9 +1401,9 @@ subroutine deviation_h2n(v,n,dev)
 !
     dev = abs(a - b - 1.0d0)
 !
-end subroutine deviation_h2n
+end subroutine deviation_xy
 
-subroutine retraction_h2n(v_tilde,n,v)
+subroutine retraction_xy(v_tilde,n,v)
 !
 !   Given a vector v_tilde in the ambient space R^2n, solve analytically
 !   the problem
@@ -1410,7 +1419,6 @@ subroutine retraction_h2n(v_tilde,n,v)
 !     Λ := (I_n 0  )
 !          (0  -I_n).
 !
-    implicit none
     integer, intent(in) :: n
     real*8, intent(in) :: v_tilde(2*n)
     real*8, intent(out) :: v(2*n)
@@ -1473,7 +1481,7 @@ subroutine retraction_h2n(v_tilde,n,v)
     v(1:n) = v_tilde(1:n)/(1.0d0 - real(roots(j)))
     v(n+1:2*n) = v_tilde(n+1:2*n)/(1.0d0 + real(roots(j)))
 !
-end subroutine retraction_h2n
+end subroutine retraction_xy
 
 subroutine get_roots(a, b, roots)
 !
@@ -1484,7 +1492,6 @@ subroutine get_roots(a, b, roots)
 !   Code generated with SymPy 1.13.1
 !   See http://www.sympy.org/ for more information.
 !
-    implicit none
     complex*16, intent(in) :: a, b
     complex*16, intent(out) :: roots(4)
     complex*16 :: l1, l2, l3, l4

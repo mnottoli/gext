@@ -7,18 +7,24 @@ implicit none
 
 contains
 
-subroutine c_init_extrapolator(c_extrapolator, q, nbas, nocc, fitting, eps, error) bind(C)
+subroutine c_init_extrapolator(c_extrapolator, q, nocc, error, fitting, eps, c_parallel_transport, c_retract_xy, c_verbose) bind(C)
     implicit none
     type(c_ptr), intent(out) :: c_extrapolator
-    integer(c_int), value, intent(in) :: q, nbas, nocc, fitting
+    integer(c_int), value, intent(in) :: q, nocc, fitting
     real(c_double), value, intent(in) :: eps
     integer(c_int), intent(out) :: error
+    logical(c_bool), value, intent(in) :: c_parallel_transport, c_retract_xy, c_verbose
 
     type(extrapolator_type), pointer :: extrapolator
+    logical :: parallel_transport, retract_xy, verbose
+
+    parallel_transport = c_parallel_transport
+    retract_xy = c_retract_xy
+    verbose = c_verbose
 
     allocate(extrapolator)
 
-    call init_extrapolator(extrapolator, q, nbas, nocc, fitting, eps, error)
+    call init_extrapolator(extrapolator, q, nocc, error, fitting, eps, parallel_transport, retract_xy, verbose)
     c_extrapolator = c_loc(extrapolator)
 end subroutine c_init_extrapolator
 
