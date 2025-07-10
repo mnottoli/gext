@@ -159,6 +159,7 @@ subroutine guess_c(extrapolator,target_descriptor,nd,c,nbas,nocc,error)
 !
     call fitting(extrapolator,nd,q,target_descriptor,coefficients,error)
     if (error.ne.0) return
+    if (extrapolator%verbose) write(6,*) coefficients
 !
 !   Assemble the linear combination.
 !
@@ -237,6 +238,7 @@ subroutine load_xy(extrapolator,c,nbas,nocc,xy,error)
     integer, intent(out) :: error
 !
     real(dp), allocatable :: dx(:,:), tmp(:,:)
+    real(dp) :: dev
     integer :: i, a, info
 !
     error = 0
@@ -257,6 +259,11 @@ subroutine load_xy(extrapolator,c,nbas,nocc,xy,error)
     call memory(extrapolator,nbas,nocc,0,2,error)
     if (error.ne.0) return
 !
+    if (extrapolator%verbose) then
+        call deviation_xy(xy*sqrt(2.0d0),nocc*(nbas-nocc),dev)
+        write(6,*) "H^2n deviation:", dev
+    end if
+!
 !   Construct the square response density in mo.
 !
     dx = 0.0d0
@@ -272,6 +279,14 @@ subroutine load_xy(extrapolator,c,nbas,nocc,xy,error)
     call to_oao(c,dx,tmp,nbas,error)
     if (error.ne.0) return
     dx = tmp
+!
+!   Debug
+!
+    if (extrapolator%verbose) then
+        call tangent_deviation(dx,c,nbas,nocc,dev,error)
+        if (error.ne.0) return
+        write(6,*) "dev DX", dev
+    end if
 !
 !   Add the new quantities to the buffers.
 !
@@ -316,6 +331,7 @@ subroutine guess_xy(extrapolator,target_descriptor,nd,c,nbas,nocc,xy,error)
 !
     call fitting(extrapolator,nd,q,target_descriptor,coefficients,error)
     if (error.ne.0) return
+    if (extrapolator%verbose) write(6,*) coefficients
 !
 !   Assemble the linear combination.
 !
