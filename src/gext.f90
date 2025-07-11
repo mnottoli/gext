@@ -835,6 +835,12 @@ subroutine ls_fitting(descriptors,nd,q,target_descriptor,eps, &
     real(dp), allocatable :: a(:,:)
     integer :: info, i
 !
+!   Debug: call the dgels version of the fitting.
+!
+    call ls_fitting_dgels(descriptors,nd,q,target_descriptor,eps, &
+        & coefficients,error)
+    return
+!
     error = 0
 !
     allocate(a(q,q),stat=info)
@@ -874,6 +880,90 @@ subroutine ls_fitting(descriptors,nd,q,target_descriptor,eps, &
     end if
 !
 end subroutine ls_fitting
+
+subroutine ls_fitting_dgels(descriptors,nd,q,target_descriptor,eps, &
+        & coefficients,error)
+!
+!   Given a matrix of descriptors of size (nd,q) and a target descriptor
+!   of size (nd), find the linear combination that best approximates it.
+!   The argument eps sets the Tikhonov regularization. This version
+!   uses the lapack dgels, instead of constructing the pseudo-matrix.
+!
+    integer, intent(in) :: nd, q
+    real(dp), intent(in) :: descriptors(nd,q), target_descriptor(nd), &
+        & eps
+    real(dp), intent(out) :: coefficients(q)
+    integer, intent(out) :: error
+!
+    integer :: i, m_aug, info, lwork
+    real(dp), allocatable :: a(:,:), b(:), work(:)
+!
+    error = 0
+    m_aug = nd
+    if (eps.ne.0.0d0) m_aug = nd + q
+!
+    allocate(a(m_aug,q),b(m_aug),stat=info)
+    if (info.ne.0) then
+        error = 71
+        return
+    end if
+!
+    a(1:nd,:) = descriptors
+    b(1:nd) = target_descriptor
+!
+!   If regularized, append eps * I to the matrix and zeros to the RHS.
+!
+    if (eps.ne.0.0d0) then
+        a(nd+1:m_aug, :) = 0.0_dp
+        do i = 1, q
+            a(nd + i, i) = eps
+        end do
+        b(nd+1:m_aug) = 0.0_dp
+    end if
+!
+!   Query the optimal workspace size.
+!
+    lwork = -1
+    allocate(work(1),stat=info)
+    if (info.ne.0) then
+        error = 72
+        return
+    end if
+!
+    call dgels("n",m_aug,q,1,a,m_aug,b,m_aug,work,lwork,info)
+    if (info.ne.0) then
+        error = 73
+        return
+    end if
+!
+    lwork = int(work(1))
+    deallocate(work,stat=info)
+    if (info.ne.0) then
+        error = 74
+        return
+    end if
+    allocate(work(lwork),stat=info)
+    if (info.ne.0) then
+        error = 74
+        return
+    end if
+!
+!   Solve the over-determined linear system.
+!
+    call dgels("n",m_aug,q,1,a,m_aug,b,m_aug,work,lwork,info)
+    if (info.ne.0) then
+        error = 75
+        return
+    end if
+    coefficients = b(1:q)
+!
+    deallocate(a,b,work,stat=info)
+    if (info.ne.0) then
+        error = 76
+        return
+    end if
+!
+end subroutine ls_fitting_dgels
 
 subroutine grassmann_log(c0,c,gamma_hor,nbas,nocc,error)
 !

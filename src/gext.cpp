@@ -57,12 +57,13 @@ public:
 
   void load_xy(array_f_t c, array_f_t xy) {
     int err;
+    this->nbas = c.shape(0);
     c_load_xy(&e, c.data(), c.shape(0), this->nocc, xy.data(), &err);
     if (err != 0) throw std::runtime_error("Data loading failed with code " + std::to_string(err));
   }
 
   array_f_t guess_xy(array_f_t descriptor, array_f_t c) {
-    array_f_t xy({(nbas-nocc)*nocc*2});
+    array_f_t xy({(this->nbas-this->nocc)*this->nocc*2});
     int err;
     c_guess_xy(&e, descriptor.data(), descriptor.shape(0), c.data(), c.shape(0), this->nocc, xy.mutable_data(), &err);
     return xy;
