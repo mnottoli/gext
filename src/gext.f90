@@ -49,11 +49,23 @@ subroutine init_extrapolator(extrapolator,q,nocc,error,fitting, &
 !   Initialize the extrapolator with the input arguments.
 !
 !       q:         Previous steps used in the extrapolation.
+!       nocc:      Number of occupied orbitals.
+!       error:     Error flag, zero if normal termination.
+!
+!   Optional arguments:
+!
 !       fitting:   Fitting scheme, the possible options are:
-!                      0: least square fitting
+!                      0: least square fitting (default)
 !                      1: difference fitting
 !                      2: quasi time reversible fitting
-!       eps:       Regularization.
+!       eps:       Regularization (default 1e-4).
+!       parallel_transport:
+!                  Enables parallel transport when guessing XY.
+!       retract_xy:
+!                  Retracts the guessed XY to the hyperboloid
+!                  (X^2 - Y^2 = 1)
+!       verbose:   if true, print more information.
+!       debug:     if true, print debug information.
 !
     type(extrapolator_type), intent(out) :: extrapolator
     integer, intent(in) :: q, nocc
@@ -70,11 +82,13 @@ subroutine init_extrapolator(extrapolator,q,nocc,error,fitting, &
 !   Set the mandatory arguments. Note: nbas and nd are evinced when
 !   data is loaded.
 !
-    extrapolator%fitting = fitting
     extrapolator%q = q
     extrapolator%nocc = nocc
 !
 !   Set the optional arguments.
+!
+    extrapolator%fitting = 0
+    if (present(fitting)) extrapolator % fitting = fitting
 !
     extrapolator%eps = 1d-4
     if (present(eps)) extrapolator % eps = eps
@@ -156,7 +170,7 @@ subroutine guess_c(extrapolator,target_descriptor,nd,c,nbas,nocc,error)
 !
     allocate(gamma_guess(nbas,nocc),coefficients(q),stat=info)
     if (info.ne.0) then
-        error = 4
+        error = 2
         return
     end if
 !
@@ -177,7 +191,7 @@ subroutine guess_c(extrapolator,target_descriptor,nd,c,nbas,nocc,error)
 !
     deallocate(gamma_guess,coefficients,stat=info)
     if (info.ne.0) then
-        error = 5
+        error = 3
         return
     end if
 !
@@ -200,7 +214,7 @@ subroutine load_c(extrapolator,c,nbas,nocc,error)
     error = 0
 !
     if (.not.(extrapolator%n.gt.0)) then
-        error = 6
+        error = 4
         return
     end if
 !
@@ -209,7 +223,7 @@ subroutine load_c(extrapolator,c,nbas,nocc,error)
 !
     allocate(gamma_hor(nbas,nocc),stat=info)
     if (info.ne.0) then
-        error = 7
+        error = 5
         return
     end if
 !
@@ -225,7 +239,7 @@ subroutine load_c(extrapolator,c,nbas,nocc,error)
 !
     deallocate(gamma_hor,stat=info)
     if (info.ne.0) then
-        error = 8
+        error = 6
         return
     end if
 !
@@ -248,13 +262,13 @@ subroutine load_xy(extrapolator,c,nbas,nocc,xy,error)
     error = 0
 !
     if (.not.(extrapolator%n.gt.0)) then
-        error = 9
+        error = 7
         return
     end if
 !
     allocate(dx(nbas,nbas),tmp(nbas,nbas),stat=info)
     if (info.ne.0) then
-        error = 10
+        error = 8
         return
     end if
 !
@@ -299,7 +313,7 @@ subroutine load_xy(extrapolator,c,nbas,nocc,xy,error)
 !
     deallocate(dx,tmp,stat=info)
     if (info.ne.0) then
-        error = 11
+        error = 9
         return
     end if
 !
@@ -327,7 +341,7 @@ subroutine guess_xy(extrapolator,target_descriptor,nd,c,nbas,nocc,xy,error)
     allocate(dx_guess(nbas,nbas),tmp(nbas,nbas),coefficients(q), &
         & stat=info)
     if (info.ne.0) then
-        error = 12
+        error = 10
         return
     end if
 !
@@ -377,14 +391,14 @@ subroutine guess_xy(extrapolator,target_descriptor,nd,c,nbas,nocc,xy,error)
     if (extrapolator%retract_xy) then
         allocate(tmp_xy(nocc*(nbas-nocc)*2),stat=info)
         if (info.ne.0) then
-            error = 13
+            error = 11
             return
         end if
         call retraction_xy(xy,nocc*(nbas-nocc),tmp_xy)
         xy = tmp_xy
         deallocate(tmp_xy,stat=info)
         if (info.ne.0) then
-            error = 14
+            error = 12
             return
         end if
     end if
@@ -396,7 +410,7 @@ subroutine guess_xy(extrapolator,target_descriptor,nd,c,nbas,nocc,xy,error)
 !
     deallocate(dx_guess,tmp,stat=info)
     if (info.ne.0) then
-        error = 15
+        error = 13
         return
     end if
 !
@@ -414,21 +428,21 @@ subroutine free_extrapolator(extrapolator,error)
     if (allocated(extrapolator%descriptors)) then
         deallocate(extrapolator%descriptors,stat=info)
         if (info.ne.0) then
-            error = 16
+            error = 14
             return
         end if
     end if
     if (allocated(extrapolator%gammas_hor)) then
         deallocate(extrapolator%gammas_hor,stat=info)
         if (info.ne.0) then
-            error = 17
+            error = 15
             return
         end if
     end if
     if (allocated(extrapolator%c0)) then
         deallocate(extrapolator%c0,stat=info)
         if (info.ne.0) then
-            error = 18
+            error = 16
             return
         end if
     end if
@@ -497,7 +511,7 @@ subroutine get_sqrt_overlap(ovlp,sqrt_ovlp,nbas,error)
 !
     allocate(eigval(nbas),tmp(nbas,nbas),wor(1),iwor(1),stat=info)
     if (info.ne.0) then
-        error = 19
+        error = 17
         return
     end if
 !
@@ -507,7 +521,7 @@ subroutine get_sqrt_overlap(ovlp,sqrt_ovlp,nbas,error)
     liwor = -1
     call dsyevd('V','U',nbas,ovlp,nbas,eigval,wor,lwor,iwor,liwor,info)
     if (info.ne.0) then
-        error = 20
+        error = 18
         return
     end if
 !
@@ -515,13 +529,13 @@ subroutine get_sqrt_overlap(ovlp,sqrt_ovlp,nbas,error)
     liwor = iwor(1)
     deallocate(wor,iwor,stat=info)
     if (info.ne.0) then
-        error = 21
+        error = 19
         return
     end if
 !
     allocate(wor(lwor),iwor(liwor),stat=info)
     if (info.ne.0) then
-        error = 22
+        error = 20
         return
     end if
 !
@@ -529,7 +543,7 @@ subroutine get_sqrt_overlap(ovlp,sqrt_ovlp,nbas,error)
 !
     call dsyevd('V','U',nbas,ovlp,nbas,eigval,wor,lwor,iwor,liwor,info)
     if (info.ne.0) then
-        error = 23
+        error = 21
         return
     end if
 !
@@ -548,7 +562,7 @@ subroutine get_sqrt_overlap(ovlp,sqrt_ovlp,nbas,error)
 !
     deallocate(wor,iwor,eigval,tmp,stat=info)
     if (info.ne.0) then
-        error = 24
+        error = 22
         return
     end if
 !
@@ -567,7 +581,7 @@ subroutine to_oao(c,d_mo,d_oao,nbas,error)
 !
     allocate(tmp(nbas,nbas),stat=info)
     if (info.ne.0) then
-        error = 25
+        error = 23
         return
     end if
 !
@@ -578,7 +592,7 @@ subroutine to_oao(c,d_mo,d_oao,nbas,error)
 !
     deallocate(tmp,stat=info)
     if (info.ne.0) then
-        error = 26
+        error = 24
         return
     end if
 end subroutine to_oao
@@ -594,7 +608,7 @@ subroutine to_mo(c,d_oao,d_mo,nbas,error)
 !
     allocate(tmp(nbas,nbas),stat=info)
     if (info.ne.0) then
-        error = 27
+        error = 25
         return
     end if
 !
@@ -605,7 +619,7 @@ subroutine to_mo(c,d_oao,d_mo,nbas,error)
 !
     deallocate(tmp,stat=info)
     if (info.ne.0) then
-        error = 28
+        error = 26
         return
     end if
 end subroutine to_mo
@@ -630,7 +644,7 @@ subroutine memory(extrapolator,nbas,nocc,nd,mode,error)
 !   Check if the mode is supported.
 !
     if ((mode.lt.0).or.(mode.gt.2)) then
-        error = 29
+        error = 27
         return
     end if
 !
@@ -641,7 +655,7 @@ subroutine memory(extrapolator,nbas,nocc,nd,mode,error)
             allocate(extrapolator%descriptors(nd,extrapolator%q), &
                 & stat=info)
             if (info.ne.0) then
-                error = 30
+                error = 28
                 return
             end if
         end if
@@ -654,7 +668,7 @@ subroutine memory(extrapolator,nbas,nocc,nd,mode,error)
             allocate(extrapolator%gammas_hor(nbas,nocc, &
                 & extrapolator%q),extrapolator%c0(nbas,nocc),stat=info)
             if (info.ne.0) then
-                error = 31
+                error = 29
                 return
             end if
         end if
@@ -667,7 +681,7 @@ subroutine memory(extrapolator,nbas,nocc,nd,mode,error)
             allocate(extrapolator%cs(nbas,nbas,extrapolator%q), &
                 & extrapolator%dxs(nbas,nbas,extrapolator%q),stat=info)
             if (info.ne.0) then
-                error = 32
+                error = 30
                 return
             end if
         end if
@@ -698,7 +712,7 @@ subroutine tr_fitting(descriptors,nd,q,target_descriptor,eps, &
     allocate(tr_descriptors(nd,ntr),tr_target(nd), &
         & tr_coefficients(ntr),stat=info)
     if (info.ne.0) then
-        error = 33
+        error = 31
         return
     end if
 !
@@ -729,7 +743,7 @@ subroutine tr_fitting(descriptors,nd,q,target_descriptor,eps, &
 !
     deallocate(tr_descriptors,tr_target,tr_coefficients,stat=info)
     if (info.ne.0) then
-        error = 34
+        error = 32
         return
     end if
 !
@@ -750,7 +764,7 @@ subroutine diff_fitting(descriptors,nd,q,target_descriptor,eps, &
     allocate(diff_descriptors(nd,q-1),diff_target(nd), &
         & diff_coefficients(q-1),stat=info)
     if (info.ne.0) then
-        error = 35
+        error = 33
         return
     end if
 !
@@ -777,7 +791,7 @@ subroutine diff_fitting(descriptors,nd,q,target_descriptor,eps, &
 !
     deallocate(diff_descriptors,diff_target,diff_coefficients,stat=info)
     if (info.ne.0) then
-        error = 36
+        error = 34
         return
     end if
 !
@@ -798,7 +812,7 @@ subroutine fitting(extrapolator,nd,q,target_descriptor,coefficients, &
     error = 0
     if (extrapolator%fitting.eq.0) then
         if (q.lt.1) then
-            error = 37
+            error = 35
             return
         end if
         call ls_fitting(extrapolator%descriptors,nd,q, &
@@ -806,7 +820,7 @@ subroutine fitting(extrapolator,nd,q,target_descriptor,coefficients, &
             & error)
     else if (extrapolator%fitting.eq.1) then
         if (q.lt.2) then
-            error = 38
+            error = 36
             return
         end if
         call diff_fitting(extrapolator%descriptors,nd,q, &
@@ -814,14 +828,14 @@ subroutine fitting(extrapolator,nd,q,target_descriptor,coefficients, &
             & extrapolator%last,error)
     else if (extrapolator%fitting.eq.2) then
         if (q.lt.2) then
-            error = 39
+            error = 37
             return
         end if
         call tr_fitting(extrapolator%descriptors,nd,q, &
             & target_descriptor,extrapolator%eps,coefficients,&
             & extrapolator%last,error)
     else
-        error = 40
+        error = 38
         return
     end if
     if (extrapolator%verbose) write(6,*) "Coefficients:", coefficients
@@ -832,7 +846,7 @@ subroutine fitting(extrapolator,nd,q,target_descriptor,coefficients, &
 !
         allocate(test_descriptor(nd),stat=info)
         if (info.ne.0) then
-            error = 1
+            error = 39
             return
         end if
 !
@@ -845,7 +859,7 @@ subroutine fitting(extrapolator,nd,q,target_descriptor,coefficients, &
 !
         deallocate(test_descriptor,stat=info)
         if (info.ne.0) then
-            error = 1
+            error = 40
             return
         end if
     end if
@@ -937,7 +951,7 @@ subroutine ls_fitting_dgels(descriptors,nd,q,target_descriptor,eps, &
 !
     allocate(a(m_aug,q),b(m_aug),stat=info)
     if (info.ne.0) then
-        error = 71
+        error = 44
         return
     end if
 !
@@ -959,25 +973,25 @@ subroutine ls_fitting_dgels(descriptors,nd,q,target_descriptor,eps, &
     lwork = -1
     allocate(work(1),stat=info)
     if (info.ne.0) then
-        error = 72
+        error = 45
         return
     end if
 !
     call dgels("n",m_aug,q,1,a,m_aug,b,m_aug,work,lwork,info)
     if (info.ne.0) then
-        error = 73
+        error = 46
         return
     end if
 !
     lwork = int(work(1))
     deallocate(work,stat=info)
     if (info.ne.0) then
-        error = 74
+        error = 47
         return
     end if
     allocate(work(lwork),stat=info)
     if (info.ne.0) then
-        error = 74
+        error = 48
         return
     end if
 !
@@ -985,14 +999,14 @@ subroutine ls_fitting_dgels(descriptors,nd,q,target_descriptor,eps, &
 !
     call dgels("n",m_aug,q,1,a,m_aug,b,m_aug,work,lwork,info)
     if (info.ne.0) then
-        error = 75
+        error = 49
         return
     end if
     coefficients = b(1:q)
 !
     deallocate(a,b,work,stat=info)
     if (info.ne.0) then
-        error = 76
+        error = 50
         return
     end if
 !
@@ -1021,7 +1035,7 @@ subroutine grassmann_log(c0,c,gamma_hor,nbas,nocc,error)
     allocate(z(nocc,nbas),w(nbas,nocc),iwork(nocc),s(nocc), &
         & u(nocc,nbas),vt(nocc,nbas),stat=info)
     if (info.ne.0) then
-        error = 44
+        error = 51
         return
     end if
 !
@@ -1039,7 +1053,7 @@ subroutine grassmann_log(c0,c,gamma_hor,nbas,nocc,error)
 !
     call dgesv(nocc,nbas,z,nocc,iwork,w,nocc,info)
     if (info.ne.0) then
-        error = 45
+        error = 52
         return
     end if
 !
@@ -1050,13 +1064,13 @@ subroutine grassmann_log(c0,c,gamma_hor,nbas,nocc,error)
     lwork = int(testwork(1))
     allocate(svdwork(lwork),stat=info)
     if (info.ne.0) then
-        error = 46
+        error = 53
         return
     end if
     call dgesvd('s','s',nocc,nbas,w,nocc,s,u,nocc,vt,nocc,svdwork, &
         & lwork,info)
     if (info.ne.0) then
-        error = 47
+        error = 54
         return
     end if
 !
@@ -1078,7 +1092,7 @@ subroutine grassmann_log(c0,c,gamma_hor,nbas,nocc,error)
 !
     deallocate(z,w,s,u,vt,iwork,svdwork,stat=info)
     if (info.ne.0) then
-        error = 48
+        error = 55
         return
     end if
 !
@@ -1105,7 +1119,7 @@ subroutine grassmann_exp(c0,gamma_hor,c,nbas,nocc,error)
 !
     allocate(s(nocc),u(nbas,nocc),vt(nocc,nocc),stat=info)
     if (info.ne.0) then
-        error = 49
+        error = 56
         return
     end if
 !
@@ -1117,13 +1131,13 @@ subroutine grassmann_exp(c0,gamma_hor,c,nbas,nocc,error)
     lwork = int(testwork(1))
     allocate(svdwork(lwork),stat=info)
     if (info.ne.0) then
-        error = 50
+        error = 57
         return
     end if
     call dgesvd('s','s',nbas,nocc,c,nbas,s,u,nbas,vt,nocc,svdwork, &
         & lwork,info)
     if (info.ne.0) then
-        error = 51
+        error = 58
         return
     end if
 !
@@ -1172,7 +1186,7 @@ subroutine grassmann_exp(c0,gamma_hor,c,nbas,nocc,error)
 !
       allocate(tau(nocc),stat=info)
       if (info.ne.0) then
-          error = 52
+          error = 59
           return
       end if
 !
@@ -1180,7 +1194,7 @@ subroutine grassmann_exp(c0,gamma_hor,c,nbas,nocc,error)
 !
       call dgeqrf(nbas,nocc,u,nbas,tau,svdwork,lwork,info)
       if (info.ne.0) then
-          error = 53
+          error = 60
           return
       end if
 !
@@ -1196,19 +1210,19 @@ subroutine grassmann_exp(c0,gamma_hor,c,nbas,nocc,error)
       call dormqr('l','n',nbas,nocc,nocc,u,nbas,tau,c,nbas,svdwork, &
           & lwork,info)
       if (info.ne.0) then
-          error = 54
+          error = 61
           return
       end if
       deallocate(tau,stat=info)
       if (info.ne.0) then
-          error = 55
+          error = 62
           return
       end if
     end if
 !
     deallocate(s,u,vt,svdwork,stat=info)
     if (info.ne.0) then
-        error = 56
+        error = 63
         return
     end if
 !
@@ -1239,7 +1253,7 @@ subroutine parallel_transport(c0,c1,dx0,dx1,nbas,nocc,error)
         & comm(nbas,nbas),u(nbas,nbas),s(nbas),vt(nbas,nbas), &
         & q(nbas,nbas),expm(nbas,nbas),stat=info)
     if (info.ne.0) then
-        error = 57
+        error = 64
         return
     end if
 !
@@ -1268,13 +1282,13 @@ subroutine parallel_transport(c0,c1,dx0,dx1,nbas,nocc,error)
     lwork = int(testwork(1))
     allocate(svdwork(lwork),stat=info)
     if (info.ne.0) then
-        error = 58
+        error = 65
         return
     end if
     call dgesvd('s','s',nbas,nbas,comm,nbas,s,u,nbas,vt,nbas,svdwork, &
         & lwork,info)
     if (info.ne.0) then
-        error = 59
+        error = 66
         return
     end if
 !
@@ -1316,7 +1330,7 @@ subroutine parallel_transport(c0,c1,dx0,dx1,nbas,nocc,error)
 !
     deallocate(d0,g_h,g,comm,u,s,vt,q,expm,svdwork,stat=info)
     if (info.ne.0) then
-        error = 60
+        error = 67
         return
     end if
 !
@@ -1341,7 +1355,7 @@ subroutine horlift_to_tan(dx,g,c,nbas,nocc,error)
 !
     allocate(b(nvir,nbas),tmp(nbas,nocc),stat=info)
     if (info.ne.0) then
-        error = 61
+        error = 68
         return
     end if
 !
@@ -1372,7 +1386,7 @@ subroutine horlift_to_tan(dx,g,c,nbas,nocc,error)
 !
     deallocate(b,tmp,stat=info)
     if (info.ne.0) then
-        error = 62
+        error = 69
         return
     end if
 !
@@ -1413,7 +1427,7 @@ subroutine tangent_deviation(dx,c,nbas,nocc,dev,error)
 !
     allocate(tmp(nbas,nbas),d(nbas,nbas),stat=info)
     if (info.ne.0) then
-        error = 63
+        error = 70
         return
     end if
 !
@@ -1435,7 +1449,7 @@ subroutine tangent_deviation(dx,c,nbas,nocc,dev,error)
 !
     deallocate(tmp,d,stat=info)
     if (info.ne.0) then
-        error = 64
+        error = 71
         return
     end if
 !
@@ -1459,7 +1473,7 @@ subroutine tangent_deviation(dx,c,nbas,nocc,dev,error)
     allocate(g(nbas,nocc),tmp(nocc,nocc),dx_test(nbas,nbas), &
         & stat=info)
     if (info.ne.0) then
-        error = 65
+        error = 72
         return
     end if
 !
@@ -1493,7 +1507,7 @@ subroutine tangent_deviation(dx,c,nbas,nocc,dev,error)
 !
     deallocate(g,tmp,dx_test,stat=info)
     if (info.ne.0) then
-        error = 66
+        error = 73
         return
     end if
 end subroutine test_mappings
