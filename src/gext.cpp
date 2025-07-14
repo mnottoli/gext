@@ -6,7 +6,7 @@ extern "C" {
     void* data;
   };
 
-  void c_init_extrapolator(extrapolator_type* e, int q, int nocc, int* error, int fitting, double eps, bool parallel_transport, bool retract_xy, bool verbose);
+  void c_init_extrapolator(extrapolator_type* e, int q, int nocc, int* error, int fitting, double eps, bool parallel_transport, bool retract_xy, bool verbose, bool debug);
   void c_guess_c(extrapolator_type* e, const double* descriptor, int nd, double* c, int nbas, int nocc, int* error);
   void c_load_c(extrapolator_type* e, const double* c, int nbas, int nocc, int* error);
   void c_load_xy(extrapolator_type* e, const double* c, int nbas, int nocc, const double* xy, int* error);
@@ -22,10 +22,10 @@ using array_f_t = py::array_t<double, py::array::f_style | py::array::forcecast>
 
 class Extrapolator {
 public:
-  Extrapolator(int q, int nocc, int fitting, double eps, bool parallel_transport, bool retract_xy, bool verbose) {
+  Extrapolator(int q, int nocc, int fitting, double eps, bool parallel_transport, bool retract_xy, bool verbose, bool debug) {
     int err;
     this->nocc = nocc;
-    c_init_extrapolator(&e, q, nocc, &err, fitting, eps, parallel_transport, retract_xy, verbose);
+    c_init_extrapolator(&e, q, nocc, &err, fitting, eps, parallel_transport, retract_xy, verbose, debug);
     if (err != 0) throw std::runtime_error("Initialization failed with code " + std::to_string(err));
   }
 
@@ -77,13 +77,14 @@ private:
 
 PYBIND11_MODULE(gext, m) {
   py::class_<Extrapolator>(m, "Extrapolator")
-    .def(py::init<int, int, int, double, bool, bool, bool>(),
+    .def(py::init<int, int, int, double, bool, bool, bool, bool>(),
          py::arg("q"), py::arg("nocc"),
          py::arg("fitting") = 1,
          py::arg("eps") = 1e-4,
          py::arg("parallel_transport") = false,
          py::arg("retract_xy") = false,
-         py::arg("verbose") = false)
+         py::arg("verbose") = false,
+         py::arg("debug") = false)
     .def("guess_c", &Extrapolator::guess_c)
     .def("load_c", &Extrapolator::load_c)
     .def("load_xy", &Extrapolator::load_xy)

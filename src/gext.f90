@@ -37,12 +37,14 @@ type extrapolator_type
     logical :: parallel_transport
     logical :: retract_xy
     logical :: verbose
+    logical :: debug
+!
 end type extrapolator_type
 
 contains
 
 subroutine init_extrapolator(extrapolator,q,nocc,error,fitting, &
-        & eps,parallel_transport,retract_xy,verbose)
+        & eps,parallel_transport,retract_xy,verbose,debug)
 !
 !   Initialize the extrapolator with the input arguments.
 !
@@ -59,7 +61,7 @@ subroutine init_extrapolator(extrapolator,q,nocc,error,fitting, &
     integer, intent(out) :: error
     real(dp), intent(in), optional :: eps
     logical, intent(in), optional :: parallel_transport, retract_xy, &
-        & verbose
+        & verbose, debug
 !
     logical :: fail
 !
@@ -86,6 +88,9 @@ subroutine init_extrapolator(extrapolator,q,nocc,error,fitting, &
 !
     extrapolator%verbose = .false.
     if (present(verbose)) extrapolator%verbose = verbose
+!
+    extrapolator%debug = .false.
+    if (present(debug)) extrapolator%debug = debug
 !
 !   Internals.
 !
@@ -159,7 +164,6 @@ subroutine guess_c(extrapolator,target_descriptor,nd,c,nbas,nocc,error)
 !
     call fitting(extrapolator,nd,q,target_descriptor,coefficients,error)
     if (error.ne.0) return
-    if (extrapolator%verbose) write(6,*) coefficients
 !
 !   Assemble the linear combination.
 !
@@ -259,9 +263,9 @@ subroutine load_xy(extrapolator,c,nbas,nocc,xy,error)
     call memory(extrapolator,nbas,nocc,0,2,error)
     if (error.ne.0) return
 !
-    if (extrapolator%verbose) then
+    if (extrapolator%debug) then
         call deviation_xy(xy*sqrt(2.0d0),nocc*(nbas-nocc),dev)
-        write(6,*) "H^2n deviation:", dev
+        write(6,*) "Loaded XY, deviation from hyperboloid:", dev
     end if
 !
 !   Construct the square response density in mo.
@@ -282,10 +286,10 @@ subroutine load_xy(extrapolator,c,nbas,nocc,xy,error)
 !
 !   Debug
 !
-    if (extrapolator%verbose) then
+    if (extrapolator%debug) then
         call tangent_deviation(dx,c,nbas,nocc,dev,error)
         if (error.ne.0) return
-        write(6,*) "dev DX", dev
+        write(6,*) "Loaded XY, deviation from tangent space:", dev
     end if
 !
 !   Add the new quantities to the buffers.
@@ -331,7 +335,6 @@ subroutine guess_xy(extrapolator,target_descriptor,nd,c,nbas,nocc,xy,error)
 !
     call fitting(extrapolator,nd,q,target_descriptor,coefficients,error)
     if (error.ne.0) return
-    if (extrapolator%verbose) write(6,*) coefficients
 !
 !   Assemble the linear combination.
 !
@@ -350,7 +353,7 @@ subroutine guess_xy(extrapolator,target_descriptor,nd,c,nbas,nocc,xy,error)
     if (extrapolator%verbose) then
         call tangent_deviation(dx_guess,c,nbas,nocc,dev,error)
         if (error.ne.0) return
-        write(6,*) "dev_guess", dev
+        write(6,*) "Guessed XY, deviation from tangent space:", dev
     end if
 !
 !   Convert to MO.
@@ -387,7 +390,7 @@ subroutine guess_xy(extrapolator,target_descriptor,nd,c,nbas,nocc,xy,error)
     end if
     if (extrapolator%verbose) then
         call deviation_xy(xy,nocc*(nbas-nocc),dev)
-        write(6,*) "H^2n deviation:", dev
+        write(6,*) "Guessed XY, deviation from hyperboloid:", dev
     end if
     xy = xy/sqrt(2.0d0)
 !
@@ -788,6 +791,10 @@ subroutine fitting(extrapolator,nd,q,target_descriptor,coefficients, &
     real(dp), intent(out) :: coefficients(q)
     integer, intent(out) :: error
 !
+    real(dp), allocatable :: test_descriptor(:)
+    real(dp) :: dev, xx(1) = 0.0d0, dlange
+    integer :: info
+!
     error = 0
     if (extrapolator%fitting.eq.0) then
         if (q.lt.1) then
@@ -817,6 +824,32 @@ subroutine fitting(extrapolator,nd,q,target_descriptor,coefficients, &
         error = 40
         return
     end if
+    if (extrapolator%verbose) write(6,*) "Coefficients:", coefficients
+!
+!   If required, check the error when fitting the target descriptor.
+!
+    if (extrapolator%debug) then
+!
+        allocate(test_descriptor(nd),stat=info)
+        if (info.ne.0) then
+            error = 1
+            return
+        end if
+!
+        call dgemv("n",nd,q,1.0d0,extrapolator%descriptors, &
+            & nd,coefficients,1,0.0d0,test_descriptor,1)
+!
+        test_descriptor = test_descriptor - target_descriptor
+        dev = dlange('f',nd,1,test_descriptor,1,xx)
+        write(6,*) "Fitting error:", dev
+!
+        deallocate(test_descriptor,stat=info)
+        if (info.ne.0) then
+            error = 1
+            return
+        end if
+    end if
+!
 end subroutine fitting
 
 subroutine ls_fitting(descriptors,nd,q,target_descriptor,eps, &
