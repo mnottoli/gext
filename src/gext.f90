@@ -882,68 +882,6 @@ subroutine ls_fitting(descriptors,nd,q,target_descriptor,eps, &
 !
 !   Given a matrix of descriptors of size (nd,q) and a target descriptor
 !   of size (nd), find the linear combination that best approximates it.
-!   The argument eps sets the Tikhonov regularization.
-!
-    integer, intent(in) :: nd, q
-    real(dp), intent(in) :: descriptors(nd, q), target_descriptor(nd), &
-        & eps
-    real(dp), intent(out) :: coefficients(q)
-    integer, intent(out) :: error
-!
-    real(dp), allocatable :: a(:,:)
-    integer :: info, i
-!
-!   Debug: call the dgels version of the fitting.
-!
-    call ls_fitting_dgels(descriptors,nd,q,target_descriptor,eps, &
-        & coefficients,error)
-    return
-!
-    error = 0
-!
-    allocate(a(q,q),stat=info)
-    if (info.ne.0) then
-        error = 42
-        return
-    end if
-!
-!   Given the descriptor matrix (D), compute A := D^T D.
-!
-    call dgemm("t","n",q,q,nd,1.0d0,descriptors,nd,descriptors,nd, &
-        & 0.0d0,a,q)
-!
-!   Add the regularization to the diagonal.
-!
-    do i = 1, q
-        a(i,i) = a(i,i) + eps**2
-    end do
-!
-!   Get the RHS b := D^T target.
-!
-    call dgemv("t",nd,q,1.0d0,descriptors,nd,target_descriptor,1, &
-        & 0.0d0,coefficients,1)
-!
-!   Solve the linear system A coeff = b.
-!
-    call dposv('u',q,1,a,q,coefficients,q,info)
-    if (info.ne.0) then
-        error = 43
-        return
-    end if
-!
-    deallocate(a,stat=info)
-    if (info.ne.0) then
-        error = 44
-        return
-    end if
-!
-end subroutine ls_fitting
-
-subroutine ls_fitting_dgels(descriptors,nd,q,target_descriptor,eps, &
-        & coefficients,error)
-!
-!   Given a matrix of descriptors of size (nd,q) and a target descriptor
-!   of size (nd), find the linear combination that best approximates it.
 !   The argument eps sets the Tikhonov regularization. This version
 !   uses the lapack dgels, instead of constructing the pseudo-matrix.
 !
@@ -1021,7 +959,7 @@ subroutine ls_fitting_dgels(descriptors,nd,q,target_descriptor,eps, &
         return
     end if
 !
-end subroutine ls_fitting_dgels
+end subroutine ls_fitting
 
 subroutine grassmann_log(c0,c,gamma_hor,nbas,nocc,error)
 !
