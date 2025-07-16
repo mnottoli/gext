@@ -1479,6 +1479,19 @@ subroutine save_matrix(a,m,n,basename,frame)
     close(100)
 end subroutine save_matrix
 
+subroutine save_matrix_bin(a,m,n,basename,frame)
+    integer, intent(in) :: m, n, frame
+    real*8, intent(in) :: a(m,n)
+    character(len=*), intent(in) :: basename
+    integer :: i, j
+    character(len=256) :: path
+    write(path, "(A, I0.6, A)") trim(basename), frame, ".bin"
+    open(100,file=trim(path),form="unformatted",access="stream", &
+        & action="write",status="replace")
+    write(100) a
+    close(100)
+end subroutine save_matrix_bin
+
 subroutine deviation_xy(v,n,dev)
 !
 !   Given a vector v in R^2n, compute the deviation from the hyperboloid
