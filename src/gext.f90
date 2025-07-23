@@ -309,7 +309,8 @@ subroutine load_xy(extrapolator,c,nbas,nocc,xy,error)
 !   Add the new quantities to the buffers.
 !
     extrapolator%dxs(:,:,extrapolator%last) = dx
-    extrapolator%cs(:,:,extrapolator%last) = c
+    if (extrapolator%parallel_transport) &
+        & extrapolator%cs(:,:,extrapolator%last) = c
 !
     deallocate(dx,tmp,stat=info)
     if (info.ne.0) then
@@ -1483,7 +1484,6 @@ subroutine save_matrix_bin(a,m,n,basename,frame)
     integer, intent(in) :: m, n, frame
     real*8, intent(in) :: a(m,n)
     character(len=*), intent(in) :: basename
-    integer :: i, j
     character(len=256) :: path
     write(path, "(A, I0.6, A)") trim(basename), frame, ".bin"
     open(100,file=trim(path),form="unformatted",access="stream", &
