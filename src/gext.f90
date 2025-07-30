@@ -120,6 +120,23 @@ subroutine init_extrapolator(extrapolator,q,nocc,error,fitting, &
         error = 1
     end if
 !
+    1 format(X,A18,X,L10)
+    2 format(X,A18,X,I10)
+    3 format(X,A18,X,D10.3)
+    if (extrapolator%verbose) then
+        write(6,*)
+        write(6,*) "GExt options:"
+        write(6,1) "verbose           ", extrapolator%verbose
+        write(6,1) "debug             ", extrapolator%debug
+        write(6,2) "q                 ", extrapolator%q
+        write(6,2) "nocc              ", extrapolator%nocc
+        write(6,2) "fitting           ", extrapolator%fitting
+        write(6,3) "eps               ", extrapolator%eps
+        write(6,1) "parallel_transport", extrapolator%parallel_transport
+        write(6,1) "retract_xy        ", extrapolator%retract_xy
+        write(6,*)
+    end if
+!
 end subroutine init_extrapolator
 
 subroutine load_descriptor(extrapolator,descriptor,nd,error)
