@@ -272,18 +272,21 @@ subroutine load_xy(extrapolator,c,nbas,nocc,xy,error)
     real(dp), intent(in) :: c(nbas,nbas), xy((nbas-nocc)*nocc*2)
     integer, intent(out) :: error
 !
-    real(dp), allocatable :: dx(:,:), tmp(:,:)
-    real(dp) :: dev
-    integer :: i, a, info
+    real(dp), allocatable :: dx(:,:), tmp(:,:), lambda(:,:)
+    real(dp) :: dev, l
+    integer :: i, a, info, second_last, q, last
 !
     error = 0
+    q = extrapolator%q
+    last = extrapolator%last
+    second_last = mod(last+q-2,q) + 1
 !
     if (.not.(extrapolator%n.gt.0)) then
         error = 7
         return
     end if
 !
-    allocate(dx(nbas,nbas),tmp(nbas,nbas),stat=info)
+    allocate(dx(nbas,nbas),tmp(nbas,nbas),lambda(nbas,nbas),stat=info)
     if (info.ne.0) then
         error = 8
         return
@@ -315,6 +318,37 @@ subroutine load_xy(extrapolator,c,nbas,nocc,xy,error)
     if (error.ne.0) return
     dx = tmp
 !
+!   Check the phase, and if necessary correct it.
+!
+    if (extrapolator%n.gt.1) then
+!
+!       Compute Lambda in oao.
+!
+        tmp = c
+        tmp(:,1:nocc) = - tmp(:,1:nocc)
+        call dgemm('n','t',nbas,nbas,nbas,1.0d0,c,nbas, &
+            & tmp,nbas,0.0d0,lambda,nbas)
+!
+!       Compute the trace of DX_n+1 Lambda D_x^T
+!
+        call dgemm('n','t',nbas,nbas,nbas,1.d0,lambda,nbas, &
+            & extrapolator%dxs(:,:,second_last),nbas,0.0d0,tmp,nbas)
+        call dgemm('n','n',nbas,nbas,nbas,1.0d0,dx,nbas, &
+            & tmp,nbas,0.d0,lambda,nbas)
+        l = 0.0d0
+        do i = 1, nbas
+            l = l + lambda(i,i)
+        end do
+        l = l*2.0d0
+!
+!       Check the phase.
+!
+        if (extrapolator%verbose) write(6,*) "Phase check:", l
+        if (l.lt.0.0d0) then
+            dx = -dx
+        end if
+    end if
+!
 !   Debug
 !
     if (extrapolator%debug) then
@@ -329,7 +363,7 @@ subroutine load_xy(extrapolator,c,nbas,nocc,xy,error)
     if (extrapolator%parallel_transport) &
         & extrapolator%cs(:,:,extrapolator%last) = c
 !
-    deallocate(dx,tmp,stat=info)
+    deallocate(dx,tmp,lambda,stat=info)
     if (info.ne.0) then
         error = 9
         return
